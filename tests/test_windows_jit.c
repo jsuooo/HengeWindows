@@ -1,0 +1,37 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/* Run the Windows board diagnostic on Henge's real Apple-aarch64 JIT. */
+#include "virt_platform.h"
+#include "dispatch.h"
+#include "gicv3.h"
+#include "pl011.h"
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+static HvMachine machine;
+static HvCpu cpu;
+static char logbuf[256];
+static size_t log_len;
+static void output(void *unused,uint8_t c){
+    (void)unused;
+    assert(log_len<sizeof logbuf-1);logbuf[log_len++]=(char)c;
+}
+int main(void){
+    alarm(20);
+    void *flash=aligned_alloc(16384,16384);assert(flash);
+    memset(flash,0,16384);assert(win_build_probe(flash,16384));
+    assert(hv_machine_init(&machine,8u<<20)==0);
+    assert(hv_machine_add_ram(&machine,WIN_FLASH_BASE,16384,flash,1)==0);
+    hv_cpu_reset(&cpu,&machine);cpu.pc=WIN_FLASH_BASE;
+    HvGic *gic=hv_gicv3_create(&machine,WIN_GICD,WIN_GICR);
+    HvPl011 *uart=hv_pl011_create(&machine,gic,WIN_UART,WIN_UART_IRQ);
+    uart->output=output;
+    assert(hv_run(&cpu)==HV_EXIT_HALT);
+    assert(cpu.halted==HV_HALT_SHUTDOWN);
+    assert(strstr(logbuf,"UART OK; PSCI shutdown"));
+    hv_machine_free(&machine);
+    pthread_mutex_destroy(&gic->mu);free(gic);free(uart);free(flash);
+    puts("PASS: Henge JIT executed ARM64 diagnostic; UART output and PSCI shutdown verified");
+    return 0;
+}

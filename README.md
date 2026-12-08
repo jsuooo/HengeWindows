@@ -1,3 +1,9 @@
+> **Henge Windows Lab (experimental fork):** This branch is a Windows-on-ARM
+> bring-up project. It does **not** yet install or boot Windows. See
+> [Windows Lab status and build instructions](docs/windows-lab.md).
+> The rest of this README documents the original Henge macOS emulator, not the
+> features implemented by this fork. Do not install upstream releases expecting Windows support.
+
 <p align="center">
   <img src="docs/icon.png" width="120" height="120" alt="Henge">
 </p>

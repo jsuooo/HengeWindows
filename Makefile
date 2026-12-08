@@ -135,7 +135,7 @@ IOS_CC = xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=17.0 -isy
 IOS_DEPS ?= $(if $(wildcard ios/deps/include/slirp/libslirp.h),$(CURDIR)/ios/deps,$(HOME)/Documents/Coding/Husk/build/ios-arm64/sysroot)
 IOS_CFLAGS = -std=c11 -Wall -Wextra -O2 -g -Icore -Ihost -Idevices -I$(IOS_DEPS)/include/slirp
 IB = build/ios
-IOS_SRC = $(wildcard core/*.c) host/prof_ios.c host/jit_region.c host/disk.c host/vm.c host/snapshot.c host/dt_fixup.c host/net_slirp.c host/dns_proxy.c host/share.c host/audio_mac.c host/hvsparse.c host/usb_host.c \
+IOS_SRC = windows/virt_platform.c windows/fw_cfg.c $(wildcard core/*.c) host/prof_ios.c host/jit_region.c host/disk.c host/vm.c host/snapshot.c host/dt_fixup.c host/net_slirp.c host/dns_proxy.c host/share.c host/audio_mac.c host/hvsparse.c host/usb_host.c \
           $(filter-out devices/pvg_mac.m,$(wildcard devices/*.c))
 IOS_OBJ = $(patsubst %.c,$(IB)/%.o,$(IOS_SRC)) $(IB)/host/enter.o $(IB)/devices/pvg_metal.o
 
@@ -275,3 +275,16 @@ $(B)/test_device_identity: ios/Henge/DeviceIdentity.swift tests/test_device_iden
 test-identity: $(B)/test_device_identity
 	$(B)/test_device_identity
 .PHONY: test-identity
+
+# Windows-fork bring-up tests. Platform data is portable; actual guest
+# instructions are tested on an ARM64 macOS machine, not an x86 Linux host.
+HOST_CC ?= cc
+$(B)/test_windows_platform: tests/test_windows_platform.c windows/virt_platform.c windows/fw_cfg.c windows/virt_platform.h windows/fw_cfg.h | $(B)
+	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -O2 -Iwindows $(filter %.c,$^) -o $@
+test-windows-platform: $(B)/test_windows_platform
+	$(B)/test_windows_platform
+$(B)/test_windows_jit: tests/test_windows_jit.c windows/virt_platform.c $(ENGINE) $(B)/gicv3.o $(B)/pl011.o
+	$(CC) $(CFLAGS) -Iwindows $^ -o $@
+test-windows-jit: $(B)/test_windows_jit
+	$(B)/test_windows_jit
+.PHONY: test-windows-platform test-windows-jit

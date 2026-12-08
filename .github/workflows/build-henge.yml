@@ -1,6 +1,6 @@
 # .github/workflows/build-henge.yml
 #
-# Builds a Henge.ipa from your fork's main branch on a GitHub-hosted macOS
+# Builds a HengeWindowsLab.ipa from your fork's main branch on a GitHub-hosted macOS
 # runner, no Mac needed. Free on a PUBLIC repo: public repos get unlimited
 # minutes on hosted runners, including macOS. On a private repo, macOS minutes
 # bill at 10x, so the free tier's ~2000 min/month is only ~200 macOS minutes.
@@ -11,9 +11,9 @@
 # your certificate carries it, and Henge falls back to file-backed guest RAM
 # without it.
 
-name: Build Henge IPA
+name: Build Henge Windows Lab IPA
 
-# Manual only (Actions tab > Build Henge IPA > Run workflow): pushes to main don't build an IPA.
+# Manual only (Actions tab > Build Henge Windows Lab IPA > Run workflow): pushes to main don't build an IPA.
 on:
   workflow_dispatch: {}
 
@@ -93,28 +93,32 @@ jobs:
         working-directory: Henge
         run: zsh tools/build_ios_restore.sh
 
+      - name: Validate the Windows platform and ARM64 JIT diagnostic
+        working-directory: Henge
+        run: make test-windows-platform test-windows-jit
+
       - name: Build the engine
         working-directory: Henge
         run: make ios-lib
 
-      - name: Package Henge.ipa
+      - name: Package HengeWindowsLab.ipa
         working-directory: Henge
         run: zsh ios/scripts/package_ipa.sh
 
-      - name: Upload Henge.ipa
+      - name: Upload HengeWindowsLab.ipa
         uses: actions/upload-artifact@v4
         with:
-          name: Henge-ipa-${{ github.sha }}
-          path: /Users/runner/Desktop/Henge.ipa
+          name: HengeWindowsLab-ipa-${{ github.sha }}
+          path: /Users/runner/Desktop/HengeWindowsLab.ipa
           if-no-files-found: error
 
-      - name: Package Henge.tipa
+      - name: Package HengeWindowsLab.tipa
         working-directory: Henge
         run: zsh ios/scripts/package_ipa.sh --trollstore
 
-      - name: Upload Henge.tipa
+      - name: Upload HengeWindowsLab.tipa
         uses: actions/upload-artifact@v4
         with:
-          name: Henge-tipa-${{ github.sha }}
-          path: /Users/runner/Desktop/Henge.tipa
+          name: HengeWindowsLab-tipa-${{ github.sha }}
+          path: /Users/runner/Desktop/HengeWindowsLab.tipa
           if-no-files-found: error
