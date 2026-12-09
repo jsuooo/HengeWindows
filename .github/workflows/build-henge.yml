@@ -24,6 +24,7 @@ on:
       - "Makefile"
       - "tl/Makefile"
       - "ios/project.yml"
+      - "ios/Henge/Windows*.swift"
       - "ios/scripts/package_ipa.sh"
 
 env:

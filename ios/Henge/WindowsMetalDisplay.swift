@@ -31,21 +31,21 @@ struct WindowsMetalDisplay: UIViewRepresentable {
         private var heldKeys = Set<UInt8>()
         override var canBecomeFirstResponder: Bool { true }
         func installInput() {
-            let tap = UITapGestureRecognizer(target: self, action: #selector(click(_:)))
-            let right = UITapGestureRecognizer(target: self, action: #selector(click(_:)))
+            let tap = UITapGestureRecognizer(target: self, action: #selector(handleGuestMouseClick(_:)))
+            let right = UITapGestureRecognizer(target: self, action: #selector(handleGuestMouseClick(_:)))
             right.numberOfTouchesRequired = 2
             tap.require(toFail: right)
-            let pan = UIPanGestureRecognizer(target: self, action: #selector(move(_:)))
+            let pan = UIPanGestureRecognizer(target: self, action: #selector(handleGuestMousePan(_:)))
             pan.maximumNumberOfTouches = 1
             addGestureRecognizer(tap); addGestureRecognizer(right); addGestureRecognizer(pan)
         }
-        @objc private func click(_ gesture: UITapGestureRecognizer) {
+        @objc private func handleGuestMouseClick(_ gesture: UITapGestureRecognizer) {
             _ = becomeFirstResponder()
             let button: UInt32 = gesture.numberOfTouchesRequired == 2 ? 2 : 1
             henge_windows_mouse(0, 0, button)
             henge_windows_mouse(0, 0, 0)
         }
-        @objc private func move(_ gesture: UIPanGestureRecognizer) {
+        @objc private func handleGuestMousePan(_ gesture: UIPanGestureRecognizer) {
             _ = becomeFirstResponder()
             let p = gesture.translation(in: self)
             gesture.setTranslation(.zero, in: self)
