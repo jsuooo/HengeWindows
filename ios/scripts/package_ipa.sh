@@ -19,7 +19,9 @@ mkdir -p "$IOS/build"
 xcodebuild -project Henge.xcodeproj -scheme Henge -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
     -derivedDataPath "$DD" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build > "$DD.buildlog" 2>&1 || {
     # Never package what an older build left behind.
-    grep -E "error:|BUILD" "$DD.buildlog" | sort -u
+    # Preserve the actual failing compiler invocation and include chain.
+    grep -n -B 18 -A 12 -E 'fatal error:|error:|\*\* BUILD FAILED \*\*' "$DD.buildlog" || true
+    tail -n 80 "$DD.buildlog" >&2
     echo "==> the build failed; nothing packaged" >&2
     exit 1
 }

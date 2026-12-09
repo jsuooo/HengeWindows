@@ -13,9 +13,18 @@
 
 name: Build Henge Windows Lab IPA
 
-# Manual only (Actions tab > Build Henge Windows Lab IPA > Run workflow): pushes to main don't build an IPA.
+# Manual builds remain available. Changes to build configuration also validate
+# themselves on main, so SDK fixes can be tested without a second manual dispatch.
 on:
   workflow_dispatch: {}
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/build-henge.yml"
+      - "Makefile"
+      - "tl/Makefile"
+      - "ios/project.yml"
+      - "ios/scripts/package_ipa.sh"
 
 env:
   HUSK: ${{ github.workspace }}/Husk
@@ -101,9 +110,25 @@ jobs:
         working-directory: Henge
         run: make ios-lib
 
+      - name: Build macOS guest resources with the macOS SDK
+        working-directory: Henge
+        run: |
+          set -euxo pipefail
+          # Exercise the same SDK environment Xcode exports in an iOS build phase.
+          SDKROOT="$(xcrun --sdk iphoneos --show-sdk-path)" IPHONEOS_DEPLOYMENT_TARGET=17.0 \
+            make build/henge-agent.gz build/tl-samples.dmg
+
       - name: Package HengeWindowsLab.ipa
         working-directory: Henge
         run: zsh ios/scripts/package_ipa.sh
+
+      - name: Upload Xcode build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: HengeWindowsLab-build-log-${{ github.sha }}
+          path: Henge/ios/build/DerivedData.buildlog
+          if-no-files-found: ignore
 
       - name: Upload HengeWindowsLab.ipa
         uses: actions/upload-artifact@v4
