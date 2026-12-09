@@ -3,6 +3,10 @@
 #include "henge-ios-jit.h"
 #include "../../../windows/virt_platform.h"
 #include "../../../windows/fw_cfg.h"
+#include "../../../windows/ram_backing.h"
+#include "../../../windows/acpi.h"
+#include "../../../windows/pflash.h"
+#include "xhci.h"
 #include "dispatch.h"
 #include "sysreg.h"
 #include "gicv3.h"
@@ -30,9 +34,13 @@ typedef struct {
     HvPl011 *uart;
     HvPl031 *rtc;
     HvPcie *pcie;
+    HvXhci *usb;
     HvVirtioBlk *blk, *target_blk;
     HvDisk disk, target_disk;
     WinFwCfg fw;
+    WinAcpi acpi;
+    WinRam backing;
+    WinPflash vars;
     void *flash,*ram;
     uint64_t ram_size;
     int machine_attempted;
@@ -65,6 +73,7 @@ static uint64_t tick(HvMachine *m,HvCpu *c){
     hv_pl031_tick(b->rtc);
     hv_virtio_blk_poll(b->blk);
     hv_virtio_blk_poll(b->target_blk);
+    if(b->usb)hv_xhci_poll(b->usb);
     hv_dev_unlock(m);
     return deadline;
 }
@@ -76,9 +85,11 @@ static void destroy(Board *b){
     if(b->disk.fd>=0){hv_disk_flush(&b->disk);hv_disk_close(&b->disk);}
     if(b->machine_attempted)hv_machine_free(&b->m);
     if(b->gic){pthread_mutex_destroy(&b->gic->mu);free(b->gic);}
+    if(b->usb){pthread_mutex_destroy(&b->usb->mu);free(b->usb);}
     free(b->uart);free(b->rtc);free(b->pcie);
+    win_pflash_close(&b->vars);
     if(b->flash && b->flash!=MAP_FAILED)munmap(b->flash,WIN_FLASH_SIZE);
-    if(b->ram && b->ram!=MAP_FAILED)munmap(b->ram,b->ram_size);
+    win_ram_close(&b->backing);
     free(b);
 }
 static void *kick(void *context){
@@ -121,23 +132,42 @@ static int raw_disk_open(HvDisk *d,const char *path,int readonly){
        hv_disk_read(d,0,prefix,sizeof prefix) || !memcmp(prefix,"vhdx",4) || !memcmp(prefix,"QFI\xfb",4))return -1;
     return 0;
 }
-int henge_windows_start(const char *firmware,const char *disk,const char *target,unsigned ram_mb,char *err,size_t cap){
+static int guest_read(void *opaque,uint64_t addr,void *dst,size_t size){
+    Board*b=opaque;
+    if(addr<WIN_RAM_BASE||addr-WIN_RAM_BASE>b->ram_size||size>b->ram_size-(addr-WIN_RAM_BASE))return -1;
+    memcpy(dst,(uint8_t*)b->ram+(addr-WIN_RAM_BASE),size);return 0;
+}
+static int guest_write(void *opaque,uint64_t addr,const void *src,size_t size){
+    Board*b=opaque;
+    if(addr<WIN_RAM_BASE||addr-WIN_RAM_BASE>b->ram_size||size>b->ram_size-(addr-WIN_RAM_BASE))return -1;
+    memcpy((uint8_t*)b->ram+(addr-WIN_RAM_BASE),src,size);
+    hv_dma_written(&b->m,addr,size);return 0;
+}
+int henge_windows_start(const char *firmware,const char *disk,const char *target,const char *cache_dir,
+                        const char *vars_path,const char *vars_template,unsigned ram_mb,int ram_mode,char *err,size_t cap){
     pthread_mutex_lock(&lock);
     if(active){if(err&&cap)snprintf(err,cap,"A firmware session is already running.");pthread_mutex_unlock(&lock);return -1;}
     const char *why="Not enough memory for the board.";
     Board *b=NULL;
     HengeDualMapping *jit=henge_ios_jit_get_mapping();
     if(!jit || !jit->rw_addr || !jit->rx_addr){why="Turn on JIT using Henge's debugger setup first.";goto fail;}
-    if(ram_mb<128 || ram_mb>4096 || ram_mb%128){why="Choose 128–4096 MiB RAM, in multiples of 128.";goto fail;}
-    /* Leave headroom for translation records, JIT and host app. */
-    if((uint64_t)ram_mb*1048576+(512ull<<20)>henge_ios_available_memory()){why="Not enough available iPad memory. Select less guest RAM.";goto fail;}
+    char ram_error[512];
+    if(ram_mb<128 || ram_mb>16384 || ram_mb%128){why="Choose 128–16384 MiB RAM, in multiples of 128.";goto fail;}
     b=calloc(1,sizeof *b);
     if(!b)goto fail;
-    b->disk.fd=b->disk.wfd=b->target_disk.fd=b->target_disk.wfd=-1;
+    b->disk.fd=b->disk.wfd=b->target_disk.fd=b->target_disk.wfd=b->backing.fd=b->vars.fd=-1;
     b->ram_size=(uint64_t)ram_mb<<20;
     b->flash=mmap(NULL,WIN_FLASH_SIZE,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANON,-1,0);
-    b->ram=mmap(NULL,(size_t)b->ram_size,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANON,-1,0);
-    if(b->flash==MAP_FAILED||b->ram==MAP_FAILED)goto fail;
+    if(b->flash==MAP_FAILED)goto fail;
+    if(win_ram_open(&b->backing,b->ram_size,henge_ios_available_memory(),ram_mode,cache_dir,ram_error,sizeof ram_error)){
+        why=ram_error;goto fail;
+    }
+    b->ram=b->backing.data;
+    /* Imported EDK2 needs a separate variable flash bank; the diagnostic uses
+       volatile flash and does not touch the persistent variables. */
+    if(win_pflash_open(&b->vars,firmware&&*firmware?vars_path:NULL,firmware&&*firmware?vars_template:NULL)){
+        why="Cannot open/create UEFI variable flash.";goto fail;
+    }
     if(load_firmware(b,firmware)){why="Select a raw ARM64 firmware image (4 bytes–64 MiB); ISO, VHDX, PE and QCOW2 are not firmware.";goto fail;}
     if(!win_build_fdt(b->ram,WIN_FDT_CAP,b->ram_size)){why="Could not build the guest device tree.";goto fail;}
     b->machine_attempted=1;
@@ -156,25 +186,44 @@ int henge_windows_start(const char *firmware,const char *disk,const char *target
     b->rtc=hv_pl031_create(&b->m,b->gic,WIN_RTC,WIN_RTC_IRQ);
     b->pcie=hv_pcie_create(&b->m,b->gic,WIN_PCI_ECAM,WIN_PCI_ECAM_SIZE,WIN_PCI_MMIO,WIN_PCI_MMIO_SIZE,WIN_PCI_IRQ);
     b->uart->output=uart_out;
-    b->fw.ram_bytes=b->ram_size;
+    win_fwcfg_init(&b->fw,WIN_RAM_BASE,b->ram_size,b,guest_read,guest_write);
+    if(win_acpi_build(&b->acpi)||win_acpi_register(&b->acpi,&b->fw)){
+        why="Cannot publish ACPI tables.";goto fail;
+    }
+    if(hv_machine_add_mmio(&b->m,WIN_VAR_BASE,WIN_VAR_SIZE,&b->vars,win_pflash_read,win_pflash_write,"UEFI-vars"))goto fail;
     if(hv_machine_add_mmio(&b->m,WIN_FWCFG,0x18,&b->fw,win_fwcfg_read,win_fwcfg_write,"fw_cfg"))goto fail;
     if(disk && *disk){
         if(raw_disk_open(&b->disk,disk,1)){why="Cannot open the raw read-only disk (must be sector-aligned).";goto fail;}
         b->blk=hv_virtio_blk_create(&b->m,b->pcie,&b->disk,HV_VBLK_PLAIN);
         if(!b->blk){why="Could not create the virtio disk.";goto fail;}
+        unsigned char iso[5];
+        if(b->disk.size>=32774 && !hv_disk_read(&b->disk,32769,iso,sizeof iso) && !memcmp(iso,"CD001",5)){
+            if(b->disk.size%2048){why="ISO media must be aligned to 2048 bytes.";goto fail;}
+            hv_virtio_blk_set_logical_block_size(b->blk,2048);
+        }
     }
     if(target && *target){
         if(raw_disk_open(&b->target_disk,target,0)){why="Cannot open the private raw system disk.";goto fail;}
         b->target_blk=hv_virtio_blk_create(&b->m,b->pcie,&b->target_disk,HV_VBLK_PLAIN);
         if(!b->target_blk){why="Could not create the system disk controller.";goto fail;}
     }
+    b->usb=hv_xhci_create(&b->m,b->pcie);
+    if(!b->usb){why="Cannot create USB controller.";goto fail;}
+    b->usb->generic_mouse=1;
     b->m.tick=tick;b->m.tick_opaque=b;b->m.log=1;
     pthread_mutex_lock(&log_lock);log_len=0;log_text[0]=0;pthread_mutex_unlock(&log_lock);
-    message("[Experimental ARM64 board; not a Windows-capable VM yet]\n");
+    message("[Experimental ARM64 UEFI / ACPI / RAM framebuffer board]\n");
+    char ram_log[128];snprintf(ram_log,sizeof ram_log,"[Guest RAM: %u MiB; %s]\n",ram_mb,b->backing.file_backed?"disk-backed mapping (OS page cache)":"anonymous physical mapping");
+    message(ram_log);
     active=b;state=1;
     pthread_t thread;
-    if(pthread_create(&thread,NULL,run,b)){active=NULL;state=0;why="Cannot start guest CPU.";goto fail;}
-    pthread_detach(thread);
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr,8u<<20);
+    pthread_attr_setdetachstate(&attr,PTHREAD_CREATE_DETACHED);
+    int start_error=pthread_create(&thread,&attr,run,b);
+    pthread_attr_destroy(&attr);
+    if(start_error){active=NULL;state=0;why="Cannot start guest CPU.";goto fail;}
     pthread_mutex_unlock(&lock);return 0;
 fail:
     if(err&&cap)snprintf(err,cap,"%s",why);
@@ -206,3 +255,34 @@ size_t henge_windows_log(char *out,size_t capacity){
     memcpy(out,log_text+log_len-n,n);out[n]=0;
     pthread_mutex_unlock(&log_lock);return n;
 }
+
+void henge_windows_key(uint8_t usage,int down){
+    pthread_mutex_lock(&lock);if(active&&state==1)hv_xhci_key(active->usb,usage,down);pthread_mutex_unlock(&lock);
+}
+void henge_windows_mouse(int dx,int dy,unsigned buttons){
+    if(dx>2048)dx=2048;
+    if(dx< -2048)dx=-2048;
+    if(dy>2048)dy=2048;
+    if(dy< -2048)dy=-2048;
+    pthread_mutex_lock(&lock);if(active&&state==1)hv_xhci_mouse(active->usb,dx,dy,buttons);pthread_mutex_unlock(&lock);
+}
+uint8_t *henge_windows_frame_copy(uint32_t*w,uint32_t*h,uint32_t*fourcc){
+    uint8_t *copy=NULL;
+    pthread_mutex_lock(&lock);
+    if(active&&state==1&&w&&h&&fourcc){
+        hv_dev_lock(&active->m);
+        WinRamfb f=active->fw.frame;
+        hv_dev_unlock(&active->m);
+        if(f.width&&f.height){
+            size_t row=(size_t)f.width*4;
+            copy=malloc(row*f.height);
+            if(copy){
+                const uint8_t*src=(const uint8_t*)active->ram+(f.addr-WIN_RAM_BASE);
+                for(uint32_t y=0;y<f.height;y++)memcpy(copy+y*row,src+(size_t)y*f.stride,row);
+                *w=f.width;*h=f.height;*fourcc=f.fourcc;
+            }
+        }
+    }
+    pthread_mutex_unlock(&lock);return copy;
+}
+void henge_windows_free_frame(void*frame){free(frame);}

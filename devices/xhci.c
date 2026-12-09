@@ -138,6 +138,20 @@ static const struct HvXhciDev devs[HV_XHCI_DEVICES] = {
     {tp_strings, tp_device_desc, tp_config_desc, tp_report_desc, sizeof tp_report_desc},
 };
 
+/* Standard three-byte boot-mouse report; no Apple-specific driver needed. */
+static const uint8_t mouse_report_desc[] = {
+    0x05,1,0x09,2,0xa1,1,0x09,1,0xa1,0,0x05,9,0x19,1,0x29,3,
+    0x15,0,0x25,1,0x95,3,0x75,1,0x81,2,0x95,1,0x75,5,0x81,1,
+    0x05,1,0x09,0x30,0x09,0x31,0x15,0x81,0x25,0x7f,0x75,8,
+    0x95,2,0x81,6,0xc0,0xc0
+};
+static const uint8_t mouse_device_desc[] = {18,1,0,2,0,0,0,64,0xf4,0x1a,0x01,0x00,0,1,1,2,3,1};
+static const uint8_t mouse_config_desc[] = {
+    9,2,34,0,1,1,0,0x80,50,9,4,0,0,1,3,1,2,0,
+    9,0x21,0x11,1,0,1,0x22,sizeof mouse_report_desc,0,7,5,0x81,3,8,0,4
+};
+static const char *const mouse_strings[]={NULL,"Henge","Henge USB Mouse","1"};
+static const struct HvXhciDev mouse_dev={mouse_strings,mouse_device_desc,mouse_config_desc,mouse_report_desc,sizeof mouse_report_desc};
 static int xlog(void) {
     static int on = -1;
     if (on < 0) on = getenv("HV_XHCI_LOG") != NULL;
@@ -319,7 +333,7 @@ static void tp_select(HvXhci *x, int reg) {
 /* Answer a SETUP on endpoint 0. Returns the reply length (data to send for IN
    requests), or -1 to stall. */
 static int control(HvXhci *x, int slot, const uint8_t setup[8], uint8_t *out, int max) {
-    const struct HvXhciDev *d = &devs[x->slots[slot].dev];
+    const struct HvXhciDev *d = x->generic_mouse && x->slots[slot].dev==1 ? &mouse_dev : &devs[x->slots[slot].dev];
     uint8_t type = setup[0], req = setup[1];
     uint16_t value = (uint16_t)(setup[2] | setup[3] << 8);
     if (xlog()) fprintf(stderr, "xhci: request %02x %02x value %04x len %u\n", type, req, value, setup[6] | setup[7] << 8);
@@ -373,6 +387,7 @@ static int control(HvXhci *x, int slot, const uint8_t setup[8], uint8_t *out, in
         src = tmp, len = 1;
     } else if (type == 0xa1 && req == 1) { /* GET_REPORT: wValue is (type << 8) | report ID */
         if (x->slots[slot].dev == 0) src = x->state, len = 8;
+        else if(x->generic_mouse){tmp[0]=x->mouse_buttons;tmp[1]=tmp[2]=0;src=tmp;len=3;}
         else {
             int rtype = value >> 8, rid = value & 0xff;
             if (rtype == 3) { /* feature: the sensor-configuration registers */
@@ -752,6 +767,7 @@ static void reset(HvXhci *x) {
     memset(x->state, 0, sizeof x->state);
     memset(x->tp_fingers, 0, sizeof x->tp_fingers);
     x->tp_button = 0;
+    x->mouse_buttons = 0;
     x->tp_ts = 0;
     x->tp_rhead = x->tp_rtail = 0;
     x->tp_mt = 0;
@@ -1136,4 +1152,19 @@ HvXhci *hv_xhci_create(HvMachine *m, HvPcie *bus) {
     }
     reset(x);
     return x;
+}
+
+void hv_xhci_mouse(HvXhci *x,int dx,int dy,unsigned buttons){
+    if(!x||!x->generic_mouse)return;
+    pthread_mutex_lock(&x->mu);
+    x->mouse_buttons=buttons&7;
+    do{
+        int sx=dx>127?127:dx<-127?-127:dx;
+        int sy=dy>127?127:dy<-127?-127:dy;
+        if(x->tp_rtail-x->tp_rhead>=HV_TP_REPORTS)x->tp_rhead++;
+        unsigned i=x->tp_rtail++%HV_TP_REPORTS;
+        x->tp_reports[i][0]=x->mouse_buttons;x->tp_reports[i][1]=(uint8_t)sx;x->tp_reports[i][2]=(uint8_t)sy;
+        x->tp_rlen[i]=3;dx-=sx;dy-=sy;
+    }while(dx||dy);
+    pthread_mutex_unlock(&x->mu);hv_machine_wake(x->m);
 }

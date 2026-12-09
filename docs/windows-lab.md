@@ -1,105 +1,120 @@
 # Henge Windows Lab — ARM64 bring-up
-**개발 초기 버전 / Windows 설치 및 데스크톱 실행 미구현**
+
+**실험적 개발 버전 / Windows 11 설치 및 부팅은 아직 실기 검증되지 않았습니다.**
 
 원본: [Leviidev/Henge](https://github.com/Leviidev/Henge) (GPL-2.0-or-later).
 기준 커밋: `7b557301195f130f900b1b4cd105c9ecf0fbc109`.
-Windows, Apple의 ROM, Microsoft/Apple의 OS 설치 파일은 포함하지 않습니다.
+Windows, Apple ROM 및 Microsoft/Apple 설치 파일은 포함하지 않습니다.
 
 ## 목표
 
-iPad Pro M4에서 원격 PC나 클라우드 없이 Windows 11 ARM64를 구동할 수 있도록
-Henge 자체 AArch64→AArch64 JIT와 MMU를 재사용하는 에뮬레이터를 개발하는 것입니다.
-이 브랜치는 기존 가상 Mac 보드를 변경하지 않고 별도의 범용 보드를 추가했습니다.
-x86-64 Windows 자체를 부팅하는 방식은 아닙니다.
+iPad Pro M4에서 Henge 자체 AArch64→AArch64 JIT와 MMU를 재사용해
+Windows 11 ARM64를 구동하는 독립적인 범용 보드입니다.
+x86-64 Windows 자체의 부팅을 지원하지 않으며 현재 단일 vCPU입니다.
 
-## 구현 상태
+## 기능 및 검증 상태
 
 | 기능 | 상태 |
 |---|---|
-| 독립적인 iOS UI 및 앱의 번들 ID | 소스 구현, Xcode 빌드 미검증 |
-| ARM64 reset firmware 로더 | 구현 |
-| 내장 UART/PSCI 진단 payload | 구현, 인코딩 검증; Apple ARM64에서 JIT 실행 미검증 |
-| GICv3, PL011, PL031, generic timer, PCIe ECAM | Henge 장치 재사용 및 배선 구현 |
-| FDT, legacy fw_cfg 기본 항목 | 구현, 호스트 단위 테스트 통과 |
-| 128~4096 MiB 가상 RAM 설정, 256 MiB JIT cache 최대 사용 | 구현; 실기 메모리 한도 검증 필요 |
-| 읽기 전용 raw 미디어, 32/64/128 GiB sparse raw 시스템 디스크 | 구현, 실제 게스트 DMA 미검증 |
-| 직렬 출력/입력, 실행/중지, 백그라운드 시 중지 | 구현 |
-| UEFI firmware 실행 및 변수 저장 | 미완성, CFI pflash 및 펌웨어별 테스트 필요 |
-| ACPI / UEFI GOP / TPM / Secure Boot | 미구현 |
-| Windows ARM64 설치, 부팅, 화면, 마우스, 키보드, Wi-Fi | 미구현 |
-| Windows x64, Metal/DirectX GPU acceleration | 미구현 |
+| ARM64 reset firmware 및 UART/PSCI 진단 | 구현, 실제 ARM64 JIT 검증 필요 |
+| GICv3, PL011, PL031, generic timer, PCIe ECAM | 기존 Henge 장치 재사용 및 연결 |
+| FDT, fw_cfg DMA, RAMFB 설정 | 구현, 호스트 단위 테스트 |
+| ACPI RSDP/XSDT/FADT/MADT/GTDT/MCFG/DSDT | 생성 및 fw_cfg 전달 구현, 체크섬/재배치 테스트 |
+| UEFI CFI pflash 및 영구 변수 저장 | 구현, EDK2 실행 검증 필요 |
+| 128 MiB~16 GiB 가상 RAM | Auto / Physical only / Disk-backed, 다음 부팅 시 적용 |
+| 읽기 전용 raw/실험적 ISO 미디어, sparse 시스템 디스크 | virtio-blk, 게스트 드라이버/부팅 미검증 |
+| Metal 화면 출력 | MetalKit 텍스처 렌더링, 실기 테스트 필요 |
+| USB 키보드 및 마우스 | 범용 xHCI HID 모델, 게스트 테스트 필요 |
+| Windows ARM64 설치/부팅 | 펌웨어 기반 구현 진행, 실제 OS 부팅 미검증 |
+| DirectX/WDDM GPU 가속, TPM, Secure Boot, 네트워크 | 미구현 |
 
-4 KiB 게스트 페이지는 기존 Henge의 MMU 느린 경로에 해당하며, Windows에서
-올바른 동작과 성능을 검증해야 합니다. 현재 단일 vCPU입니다.
+Metal은 게스트의 선형 GOP/RAMFB 프레임버퍼를 iPad GPU로 표시합니다.
+Windows 내부 Direct3D 명령을 Metal로 번역하는 가상 GPU는 아닙니다.
+게스트가 프레임버퍼에 출력해야 화면이 나타납니다.
+
+## 가상 RAM과 디스크 기반 메모리
+
+- **Auto**: 시작 시 호스트의 가용 메모리를 확인합니다. 여유가 부족하면
+  게스트 RAM 전체를 임시 sparse 파일에 매핑합니다. OS의 파일 페이지 캐시가
+  자주 접근하는 페이지를 메모리에 보관하고, 필요에 따라 디스크로 내보낼 수 있습니다.
+- **Physical only**: 익명 메모리를 사용하며 시작 시 여유가 부족하면 오류를 표시합니다.
+- **Disk-backed**: 항상 파일 매핑을 사용합니다. VM 정지 시 매핑과 임시 파일을 해제합니다.
+- 실제 SSD에 쓰일 수 있으므로 가상 RAM 용량 + 1 GiB 이상의 여유 저장 공간이 필요합니다.
+  별도의 Windows 시스템 디스크 공간도 고려하세요.
+- 12GB iPad Pro M4에서는 우선 4~6 GiB Auto로 테스트하는 것이 좋습니다.
+  8~16 GiB는 저장 공간과 iPadOS의 메모리 제한에 따라 더 느리거나 종료될 수 있습니다.
+- 이 기능은 iPadOS의 앱 메모리 제한을 우회하지 않으며, 실행 중 RAM 크기를 바꾸거나
+  익명 메모리를 자동으로 파일로 전환하는 방식은 아닙니다. 게스트 Windows의 페이지 파일과도 별개입니다.
 
 ## 빌드
 
 Mac에서 원본 Henge와 동일하게 Xcode 27 이상, xcodegen, 빌드된 Husk 체크아웃이 필요합니다.
-원본의 빌드 도구와 라이선스는 유지했습니다. Windows Lab 앱의 번들 ID는
-`com.jsuooo.hengewindows`, URL scheme은 `hengewindowslab`으로 분리했습니다.
-SideStore가 최종 서명 과정에서 실제 bundle identifier를 바꿀 수 있습니다.
+번들 ID는 `com.jsuooo.hengewindows`, URL scheme은 `hengewindowslab`입니다.
+SideStore가 최종 서명 과정에서 bundle identifier를 바꿀 수 있습니다.
 
 ```sh
 export HUSK="$HOME/Documents/Coding/Husk"
 ios/scripts/fetch_deps.sh
 tools/build_ios_restore.sh
-make test-windows-platform test-windows-jit
+make test-windows-platform test-windows-boot test-windows-jit
 make ios-lib
 HENGE_ENTITLEMENTS=Henge/Henge.personal.entitlements ios/scripts/package_ipa.sh
 ```
 
-`~/Desktop/HengeWindowsLab.ipa`가 생성됩니다. Mac이 없다면 실제 GitHub 포크로
-이 변경을 올린 뒤 Actions > Build Henge Windows Lab IPA > Run workflow를 이용할 수
-있습니다. 원본의 runner 설정을 유지했으며, 이 환경에서는 해당 워크플로우를 실행하지 않았습니다.
+`~/Desktop/HengeWindowsLab.ipa`가 생성됩니다. Mac이 없다면
+[GitHub Actions](https://github.com/jsuooo/HengeWindows/actions)의
+Build Henge Windows Lab IPA > Run workflow를 이용하세요.
 
-## 실기기 진단 순서
+## 실기기 진단 및 펌웨어 부팅 테스트
 
 1. SideStore로 빌드된 IPA를 설치합니다.
-2. Henge Windows Lab에서 Enable JIT를 선택하고 StikDebug 또는 지원되는 Henge JIT 도우미로 활성화합니다.
+2. Enable JIT를 선택하고 StikDebug 또는 지원되는 Henge JIT 도우미로 활성화합니다.
 3. RAM 512 MiB, 외부 펌웨어 및 디스크 없음 상태에서 Run diagnostic을 누릅니다.
 4. 목표 직렬 출력: `Henge ARM64 board: UART OK; PSCI shutdown`.
-5. 성공하면 `CPU exit=7 halt=1` (HV_EXIT_HALT / HV_HALT_SHUTDOWN)로 정지합니다.
-6. ARM64 raw reset firmware가 있다면 .fd/.bin/.rom 파일을 선택할 수 있습니다. Windows ISO/VHDX/PE는
-   firmware 파일이 아닙니다. 이 단계가 일반 EDK2 또는 Windows 부팅을 보장하지 않습니다.
+5. 성공하면 `CPU exit=7 halt=1`로 정지합니다.
+6. QEMU ArmVirt 호환 ARM64 EDK2 raw firmware (.fd/.bin/.rom)를 선택합니다.
+   Windows ISO/VHDX/PE는 firmware가 아닙니다. 필요한 경우 EDK2 변수 템플릿을
+   최초 실행 전에 선택합니다. 기존 저장 변수 파일은 유지됩니다.
+7. 실험적 Windows ARM64 ISO 또는 raw 설치 미디어를 읽기 전용으로 연결하고
+   쓰기 가능한 sparse 시스템 디스크를 만들어 연결합니다.
+8. Boot firmware 버튼으로 시작합니다. UEFI 화면이 RAMFB를 설정하면 Metal 뷰에
+   표시됩니다. 설치 미디어 인식이나 Windows 부팅 성공은 보장하지 않습니다.
+   문제 발생 시 직렬 콘솔을 확인합니다.
 
-Windows 설치 미디어가 필요하더라도 현재 ISO 직접 부팅은 지원되지 않습니다.
-외부 raw 디스크는 읽기 전용으로 열립니다. 앱에서 생성하는 시스템 디스크는
-쓰기 가능한 sparse 파일이며 생성 시 전체 논리 용량을 미리 실제 할당하지 않습니다.
-게스트가 쓰는 만큼 공간을 사용하므로 충분한 여유 공간이 필요합니다.
-기존 시스템 디스크를 다시 선택하면 덮어쓰지 않습니다.
+ISO는 읽기 전용 virtio-blk에 2048바이트 논리 섹터로 연결되며 실제 CD-ROM
+프로토콜이 아닙니다. Windows 및 UEFI의 호환 드라이버가 필요합니다.
+32/64/128 GiB 시스템 디스크는 sparse raw 파일이며 기존 파일은 덮어쓰지 않습니다.
 
 ## 테스트
 
 Linux x86_64:
 ```sh
-make test-windows-platform
+make test-windows-platform test-windows-boot
 gcc -std=gnu11 -Wall -Wextra -Werror -Icore -Ihost -Idevices -Iwindows -fsyntax-only \
   tests/test_windows_jit.c ios/Henge/Native/henge-windows.c
 ```
-플랫폼 테스트는 DTB 구조·메모리/장치 주소, firmware 검사, legacy fw_cfg 선택/읽기,
-내장 AArch64 진단 명령 인코딩을 검증합니다. ASan/UBSan도 실행했습니다
-(이 컨테이너는 LeakSanitizer를 지원하지 않아 누수 검사는 비활성화).
-실제 ARM64 JIT 실행 테스트는 Apple ARM64에서 `make test-windows-jit`를 실행해야 합니다.
-GitHub 워크플로우에 두 테스트를 추가했습니다.
 
-## 다음 구현 단계
+플랫폼 테스트는 DTB 구조·메모리/장치 주소, firmware 검사, fw_cfg 및 진단 명령
+인코딩을 검사합니다. 부팅 장치 테스트는 ACPI 체크섬과 재배치, fw_cfg DMA/RAMFB
+범위 검증, CFI 변수 저장 및 물리/파일 기반 guest RAM을 확인합니다.
+실제 ARM64 JIT와 iOS Metal 빌드/실행은 Apple 기기에서 검증해야 합니다.
 
-- 범용 ARM 보드용 검증된 EDK2 reset 경로, CFI flash/NVRAM, fw_cfg DMA 및 PEI/DXE 부팅.
-- ACPI RSDP/XSDT/FADT/MADT/GTDT/MCFG 및 DSDT, 해당 테이블 전달 경로.
-- UEFI GOP framebuffer 또는 Windows 호환 디스플레이 장치, iPad 렌더링 및 HID 입력.
-- Windows ARM64에서 호환되는 저장 장치(ARM64 virtio 드라이버 또는 NVMe)와 부트 미디어.
-- OS 부팅 후 SMP, 네트워크, 오디오, 스냅샷, 4 KiB TLB 성능 최적화.
-- Windows 11의 정상 라이선스 및 보안/하드웨어 요구사항을 갖춘 설치 환경 검증.
+## 다음 단계
 
-## 구조
+- 실기 EDK2 PEI/DXE 및 Windows ARM64 설치와 부팅 검증, 장치 호환성 보완.
+- Windows용 저장 장치 드라이버 또는 NVMe, 가상 GPU와 WDDM 드라이버 구현.
+- SMP, 네트워크, 오디오, 스냅샷, 4 KiB TLB 성능 최적화.
+- Windows 11 라이선스 및 보안/하드웨어 요구사항을 갖춘 환경 검증.
 
-- `windows/virt_platform.c`: 범용 보드 주소, DTB, firmware 검사, 진단 payload.
-- `windows/fw_cfg.c`: DMA 미지원 legacy firmware configuration device.
-- `ios/Henge/Native/henge-windows.c`: 보드 생성, Henge JIT 실행, 장치와 디스크 연결, 콘솔.
-- `ios/Henge/WindowsLabView.swift`: iPadOS에서 실행, 파일 선택, RAM, 디스크, 콘솔.
-- `tests/test_windows_platform.c`: 플랫폼 단위 테스트.
-- `tests/test_windows_jit.c`: Apple ARM64에서 실제 UART 및 PSCI를 검사하는 테스트.
-- 원본 `core/`, `devices/`, `host/`와 macOS 측 기능은 소스에 유지되지만 앱 진입점은
-  Windows Lab 전용 UI를 사용합니다(동일 JIT 메모리의 중복 실행을 방지).
+## 소스 구조
 
+- `windows/virt_platform.c`: 범용 ARM 보드와 FDT, 진단 payload.
+- `windows/fw_cfg.c`, `windows/acpi.c`, `windows/pflash.c`: 펌웨어 부팅 장치.
+- `windows/ram_backing.c`: 물리/파일 매핑 guest RAM.
+- `ios/Henge/Native/henge-windows.c`: JIT 실행, 장치 연결 및 framebuffer.
+- `ios/Henge/WindowsMetalDisplay.swift`: Metal 렌더러 및 HID 입력.
+- `ios/Henge/WindowsLabView.swift`: 셋업 UI.
+- `tests/test_windows_platform.c`, `tests/test_windows_boot.c`, `tests/test_windows_jit.c`: 테스트.
+
+원본 core, devices, host 및 macOS 측 기능은 소스에 유지됩니다.
 수정 코드는 원본과 동일한 GPL-2.0-or-later로 배포합니다.

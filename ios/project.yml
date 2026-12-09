@@ -85,6 +85,8 @@ targets:
           - "-framework"
           - "Metal"
           - "-framework"
+          - "MetalKit"
+          - "-framework"
           - "IOSurface"
           - "-framework"
           - "AudioToolbox"

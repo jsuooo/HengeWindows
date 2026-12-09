@@ -14,7 +14,10 @@ struct WindowsLabView: View {
     @State private var diskScoped = false
     @State private var importKind: ImportKind = .firmware
     @State private var picking = false
-    @State private var ram = 512
+    @AppStorage("henge.windows.ramMiB") private var ram = 4096
+    @AppStorage("henge.windows.ramMode") private var ramMode = 0
+    @State private var varsTemplate: URL?
+    @State private var varsScoped = false
     @State private var target: URL?
     @State private var diskGiB = 64
     @State private var state: Int32 = 0
@@ -23,7 +26,7 @@ struct WindowsLabView: View {
     @State private var error: String?
     @State private var jitReady = JITBootstrap.ready
 
-    private enum ImportKind { case firmware, disk }
+    private enum ImportKind { case firmware, disk, vars }
     private var busy: Bool { state == 1 || state == 3 }
     private var status: String {
         switch state {
@@ -42,7 +45,7 @@ struct WindowsLabView: View {
                         Label("HENGE / ARM64", systemImage: "cpu")
                             .font(.caption.weight(.semibold)).foregroundStyle(.cyan)
                         Text("Windows Lab").font(.largeTitle.bold())
-                        Text("Experimental native ARM64 firmware board. The Windows installer and desktop are not supported yet.")
+                        Text("Native ARM64 JIT • Experimental UEFI, ACPI, USB and Metal framebuffer. Windows boot is not yet verified.")
                             .foregroundStyle(.secondary)
                         Label(status, systemImage: busy ? "circle.dotted" : "circle.fill")
                             .foregroundStyle(busy ? .green : .secondary)
@@ -56,14 +59,24 @@ struct WindowsLabView: View {
                         LabeledContent("Processor", value: "ARM64 • 1 vCPU")
                         LabeledContent("Board", value: "GICv3 / PCIe / PL011")
                         Picker("Guest RAM", selection: $ram) {
-                            ForEach([128, 256, 512, 1024, 2048, 3072, 4096], id: \.self) {
+                            ForEach([128, 256, 512, 1024, 2048, 3072, 4096, 5120, 6144, 8192, 10240, 12288, 16384], id: \.self) {
                                 Text("\($0) MiB").tag($0)
                             }
                         }
+                        Picker("RAM backing", selection: $ramMode) {
+                            Text("Auto (disk on shortage)").tag(0)
+                            Text("Physical only").tag(1)
+                            Text("Disk-backed").tag(2)
+                        }
+                        Text("Auto uses a temporary mapped file if the guest exceeds available iPad RAM. Hot pages stay cached; cold pages may be written to storage. Changes apply on next boot.")
+                            .font(.caption).foregroundStyle(.secondary)
                         Divider()
                         fileRow("Firmware", detail: firmware?.lastPathComponent ?? "Built-in diagnostic",
                                 choose: { importKind = .firmware; picking = true },
                                 clear: firmware == nil ? nil : { releaseFirmware() })
+                        fileRow("UEFI vars template (optional)", detail: varsTemplate?.lastPathComponent ?? "Blank / saved vars",
+                                choose: { importKind = .vars; picking = true },
+                                clear: varsTemplate == nil ? nil : { releaseVars() })
                         fileRow("Media disk (read-only)", detail: disk?.lastPathComponent ?? "Not attached",
                                 choose: { importKind = .disk; picking = true },
                                 clear: disk == nil ? nil : { releaseDisk() })
@@ -101,6 +114,16 @@ struct WindowsLabView: View {
                             }.buttonStyle(.borderedProminent)
                         }
                     }
+                    if busy {
+                        VStack(alignment: .leading, spacing: 8) {
+                            Label("Metal display • GOP framebuffer", systemImage: "display").font(.headline)
+                            WindowsMetalDisplay()
+                                .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                                .clipShape(RoundedRectangle(cornerRadius: 12))
+                            Text("Tap to click, two-finger tap for right click, drag to move the mouse. Tap the screen to focus a physical keyboard. DirectX acceleration is not implemented.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
                             Label("Serial console", systemImage: "terminal").font(.headline)
@@ -126,7 +149,7 @@ struct WindowsLabView: View {
                             }
                         }
                     }
-                    Text("Firmware: raw ARM64 reset image, up to 64 MiB. Disk: sector-aligned raw image, not ISO/VHDX/QCOW2. Use the built-in diagnostic first.")
+                    Text("Firmware: raw ARM64 reset image, up to 64 MiB. Disk: raw image or experimental ISO (2048-byte VirtIO media). VHDX/QCOW2 are not supported. Use the built-in diagnostic first.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: 720)
@@ -148,9 +171,16 @@ struct WindowsLabView: View {
                     releaseFirmware()
                     firmwareScoped = url.startAccessingSecurityScopedResource()
                     firmware = url
+                case .vars:
+                    guard ["fd", "bin", "rom"].contains(ext) else {
+                        error = "Choose a UEFI vars .fd, .bin or .rom file."; return
+                    }
+                    releaseVars()
+                    varsScoped = url.startAccessingSecurityScopedResource()
+                    varsTemplate = url
                 case .disk:
-                    guard ["raw", "img"].contains(ext) else {
-                        error = "Choose a raw .raw or .img disk file."; return
+                    guard ["raw", "img", "iso"].contains(ext) else {
+                        error = "Choose a raw .raw/.img or experimental .iso image."; return
                     }
                     releaseDisk()
                     diskScoped = url.startAccessingSecurityScopedResource()
@@ -207,6 +237,11 @@ struct WindowsLabView: View {
         diskScoped = false
         disk = nil
     }
+    private func releaseVars() {
+        if varsScoped { varsTemplate?.stopAccessingSecurityScopedResource() }
+        varsScoped = false
+        varsTemplate = nil
+    }
     private func createDisk() {
         do {
             let fm = FileManager.default
@@ -243,11 +278,29 @@ struct WindowsLabView: View {
         let firmwarePath = firmware?.path ?? ""
         let diskPath = disk?.path ?? ""
         let targetPath = target?.path ?? ""
+        let cache = FileManager.default.temporaryDirectory.path
+        let varsPath: String
+        do {
+            let root = try FileManager.default.url(for: .documentDirectory, in: .userDomainMask,
+                appropriateFor: nil, create: true).appendingPathComponent("WindowsLab", isDirectory: true)
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            varsPath = root.appendingPathComponent("uefi-vars.fd").path
+        } catch {
+            self.error = error.localizedDescription
+            return
+        }
+        let template = varsTemplate?.path ?? ""
         let result = firmwarePath.withCString { fp in
             diskPath.withCString { dp in
                 targetPath.withCString { tp in
-                    message.withUnsafeMutableBufferPointer { buf in
-                        henge_windows_start(fp, dp, tp, UInt32(ram), buf.baseAddress, buf.count)
+                    cache.withCString { cp in
+                        varsPath.withCString { vp in
+                            template.withCString { vt in
+                                message.withUnsafeMutableBufferPointer { buf in
+                                    henge_windows_start(fp, dp, tp, cp, vp, vt, UInt32(ram), Int32(ramMode), buf.baseAddress, buf.count)
+                                }
+                            }
+                        }
                     }
                 }
             }

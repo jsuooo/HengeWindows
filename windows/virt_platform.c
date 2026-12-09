@@ -27,7 +27,7 @@ static void cells(Dtb *d,const char *s,const uint32_t *v,size_t n){
 #define C(d,s,...) cells(d,s,(uint32_t[]){__VA_ARGS__},sizeof((uint32_t[]){__VA_ARGS__})/4)
 #define REG(d,b,n) C(d,"reg",(uint32_t)((b)>>32),(uint32_t)(b),(uint32_t)((n)>>32),(uint32_t)(n))
 size_t win_build_fdt(void *buffer,size_t capacity,uint64_t ram_bytes){
-    if(!buffer || ram_bytes < (64ull<<20) || ram_bytes > (8ull<<30) || ram_bytes%16384) return 0;
+    if(!buffer || ram_bytes < (64ull<<20) || ram_bytes > (16ull<<30) || ram_bytes%16384) return 0;
     Dtb d={0}; Dtb *p=&d;
     begin(p,""); C(p,"#address-cells",2); C(p,"#size-cells",2); C(p,"interrupt-parent",1);
     str(p,"compatible","linux,dummy-virt");str(p,"model","Henge Windows ARM64 experimental virt");
@@ -45,18 +45,19 @@ size_t win_build_fdt(void *buffer,size_t capacity,uint64_t ram_bytes){
     static const char clock_names[]="uartclk\0apb_pclk";prop(p,"clock-names",clock_names,sizeof clock_names);end(p);
     begin(p,"pl031@9010000");static const char rtc[]="arm,pl031\0arm,primecell";prop(p,"compatible",rtc,sizeof rtc);
     REG(p,WIN_RTC,UINT64_C(0x1000));C(p,"interrupts",0,WIN_RTC_IRQ-32,4);C(p,"clocks",2);str(p,"clock-names","apb_pclk");end(p);
+    begin(p,"flash@0");str(p,"compatible","cfi-flash");C(p,"reg",0,0,0,0x04000000,0,0x04000000,0,0x04000000);C(p,"bank-width",4);end(p);
     begin(p,"fw-cfg@9020000");str(p,"compatible","qemu,fw-cfg-mmio");REG(p,WIN_FWCFG,UINT64_C(0x18));end(p);
     begin(p,"pcie@3f000000");str(p,"compatible","pci-host-ecam-generic");str(p,"device_type","pci");
     C(p,"#address-cells",3);C(p,"#size-cells",2);C(p,"#interrupt-cells",1);C(p,"bus-range",0,0);
     REG(p,WIN_PCI_ECAM,WIN_PCI_ECAM_SIZE);C(p,"ranges",0x02000000,0,(uint32_t)WIN_PCI_MMIO,0,(uint32_t)WIN_PCI_MMIO,0,(uint32_t)WIN_PCI_MMIO_SIZE);
     C(p,"interrupt-map-mask",0xf800,0,0,7);
-    uint32_t map[3*4*8];size_t k=0;
-    for(uint32_t dev=0;dev<3;dev++)for(uint32_t pin=1;pin<=4;pin++){
+    uint32_t map[4*4*8];size_t k=0;
+    for(uint32_t dev=0;dev<4;dev++)for(uint32_t pin=1;pin<=4;pin++){
         uint32_t entry[]={dev<<11,0,0,pin,1,0,WIN_PCI_IRQ-32+dev,4};
         memcpy(map+k,entry,sizeof entry);k+=8;
     }
-    /* Only advertise the first three slots, where the bridge and two disks live. */
-    cells(p,"interrupt-map",map,3*4*8);prop(p,"dma-coherent","",0);end(p);
+    /* Only advertise the first four slots, where the bridge, disks and USB controller live. */
+    cells(p,"interrupt-map",map,4*4*8);prop(p,"dma-coherent","",0);end(p);
     end(p);word(p,9);
     size_t total=56+d.n+d.ns;if(d.error||capacity<total)return 0;
     unsigned char *b=buffer;memset(b,0,total);

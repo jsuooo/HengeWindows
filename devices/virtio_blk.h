@@ -46,6 +46,8 @@ typedef struct HvVirtioBlk {
 } HvVirtioBlk;
 
 HvVirtioBlk *hv_virtio_blk_create(HvMachine *m, HvPcie *bus, HvDisk *disk, int apple_variant);
+/* Set before starting the guest; capacity remains in 512-byte sectors. */
+void hv_virtio_blk_set_logical_block_size(HvVirtioBlk *b,uint32_t bytes);
 /* CPU thread: publish finished requests and raise the interrupt. */
 void hv_virtio_blk_poll(HvVirtioBlk *b);
 /* Tests: wait for the worker to finish everything submitted, then publish it. */

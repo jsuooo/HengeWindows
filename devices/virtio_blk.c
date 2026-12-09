@@ -321,3 +321,7 @@ HvVirtioBlk *hv_virtio_blk_create(HvMachine *m, HvPcie *bus, HvDisk *disk, int a
     hv_pcie_attach(bus, &v->pci);
     return b;
 }
+
+void hv_virtio_blk_set_logical_block_size(HvVirtioBlk*b,uint32_t bytes){
+    if(b&&(bytes==512||bytes==2048||bytes==4096))memcpy(b->vio.config+20,&bytes,4);
+}

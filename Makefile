@@ -135,7 +135,7 @@ IOS_CC = xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=17.0 -isy
 IOS_DEPS ?= $(if $(wildcard ios/deps/include/slirp/libslirp.h),$(CURDIR)/ios/deps,$(HOME)/Documents/Coding/Husk/build/ios-arm64/sysroot)
 IOS_CFLAGS = -std=c11 -Wall -Wextra -O2 -g -Icore -Ihost -Idevices -I$(IOS_DEPS)/include/slirp
 IB = build/ios
-IOS_SRC = windows/virt_platform.c windows/fw_cfg.c $(wildcard core/*.c) host/prof_ios.c host/jit_region.c host/disk.c host/vm.c host/snapshot.c host/dt_fixup.c host/net_slirp.c host/dns_proxy.c host/share.c host/audio_mac.c host/hvsparse.c host/usb_host.c \
+IOS_SRC = windows/virt_platform.c windows/fw_cfg.c windows/ram_backing.c windows/acpi.c windows/pflash.c $(wildcard core/*.c) host/prof_ios.c host/jit_region.c host/disk.c host/vm.c host/snapshot.c host/dt_fixup.c host/net_slirp.c host/dns_proxy.c host/share.c host/audio_mac.c host/hvsparse.c host/usb_host.c \
           $(filter-out devices/pvg_mac.m,$(wildcard devices/*.c))
 IOS_OBJ = $(patsubst %.c,$(IB)/%.o,$(IOS_SRC)) $(IB)/host/enter.o $(IB)/devices/pvg_metal.o
 
@@ -288,3 +288,9 @@ $(B)/test_windows_jit: tests/test_windows_jit.c windows/virt_platform.c $(ENGINE
 test-windows-jit: $(B)/test_windows_jit
 	$(B)/test_windows_jit
 .PHONY: test-windows-platform test-windows-jit
+
+$(B)/test_windows_boot: tests/test_windows_boot.c windows/acpi.c windows/fw_cfg.c windows/ram_backing.c windows/pflash.c windows/acpi.h windows/fw_cfg.h windows/ram_backing.h windows/pflash.h | $(B)
+	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -O2 -Iwindows $(filter %.c,$^) -o $@
+test-windows-boot: $(B)/test_windows_boot
+	$(B)/test_windows_boot
+.PHONY: test-windows-boot

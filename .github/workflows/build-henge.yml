@@ -95,7 +95,7 @@ jobs:
 
       - name: Validate the Windows platform and ARM64 JIT diagnostic
         working-directory: Henge
-        run: make test-windows-platform test-windows-jit
+        run: make test-windows-platform test-windows-boot test-windows-jit
 
       - name: Build the engine
         working-directory: Henge
