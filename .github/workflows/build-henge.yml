@@ -29,6 +29,7 @@ on:
       - "ios/scripts/fetch_windows_firmware.sh"
       - "windows/**"
       - "devices/**"
+      - "core/**"
       - "ios/Henge/Native/henge-windows.c"
       - "tests/test_windows*"
 
@@ -52,7 +53,7 @@ jobs:
       - name: Boot real ArmVirtQemu to GOP
         run: |
           set -o pipefail
-          make test-windows-uefi 2>&1 | tee uefi-boot.log
+          make test-windows-jit test-windows-uefi 2>&1 | tee uefi-boot.log
       - name: Upload UEFI serial and runtime log
         if: always()
         uses: actions/upload-artifact@v4

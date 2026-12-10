@@ -2,6 +2,7 @@
 /* Run the Windows board diagnostic on Henge's real Apple-aarch64 JIT. */
 #include "virt_platform.h"
 #include "dispatch.h"
+#include "exception.h"
 #include "gicv3.h"
 #include "pl011.h"
 #include <assert.h>
@@ -23,6 +24,14 @@ int main(void){
     memset(flash,0,16384);assert(win_build_probe(flash,16384));
     assert(hv_machine_init(&machine,8u<<20)==0);
     assert(hv_machine_add_ram(&machine,WIN_FLASH_BASE,16384,flash,1)==0);
+    hv_cpu_reset(&cpu,&machine);cpu.pc=WIN_FLASH_BASE;
+    // The same real HVC handler EDK2 uses during EFI RNG initialization.
+    cpu.x[0]=0x80000000;assert(hv_exception_insn(&cpu,0xd4000002,0)==0);assert(cpu.x[0]==0x10001);
+    cpu.x[0]=0x84000050;assert(hv_exception_insn(&cpu,0xd4000002,0)==0);assert(cpu.x[0]==0x10000);
+    cpu.x[0]=0x84000051;cpu.x[1]=0xc4000053;assert(!hv_exception_insn(&cpu,0xd4000002,0)&&cpu.x[0]==0);
+    cpu.x[0]=0xc4000053;cpu.x[1]=7;assert(!hv_exception_insn(&cpu,0xd4000002,0)&&cpu.x[0]==0);
+    assert(cpu.x[1]==0&&cpu.x[2]==0&&cpu.x[3]<128);
+    cpu.x[0]=0xc4000053;cpu.x[1]=193;assert(!hv_exception_insn(&cpu,0xd4000002,0)&&cpu.x[0]==(uint64_t)-2);
     hv_cpu_reset(&cpu,&machine);cpu.pc=WIN_FLASH_BASE;
     HvGic *gic=hv_gicv3_create(&machine,WIN_GICD,WIN_GICR);
     HvPl011 *uart=hv_pl011_create(&machine,gic,WIN_UART,WIN_UART_IRQ);

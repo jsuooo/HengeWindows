@@ -20,7 +20,7 @@ x86-64 Windows 자체의 부팅을 지원하지 않으며 현재 단일 vCPU입�
 | GICv3, PL011, PL031, generic timer, PCIe ECAM | 기존 Henge 장치 재사용 및 연결 |
 | FDT, fw_cfg DMA, RAMFB 설정 | 구현, 호스트 단위 테스트 |
 | ACPI RSDP/XSDT/FADT/MADT/GTDT/MCFG/DSDT | 생성 및 fw_cfg 전달 구현, 체크섬/재배치 테스트 |
-| UEFI CFI pflash 및 영구 변수 저장 | QEMU v10.2.0의 EDK2 번들 및 변수 저장; 실제 펌웨어 부팅 검증 중 |
+| UEFI CFI pflash 및 영구 변수 저장 | QEMU v10.2.0의 EDK2 번들 및 변수 저장; ARM64 Mac에서 GOP 800×600 초기화 확인 |
 | 128 MiB~16 GiB 가상 RAM | Auto / Physical only / Disk-backed, 다음 부팅 시 적용 |
 | 읽기 전용 ISO, sparse 시스템 디스크 | USB MSC DVD-ROM + PCIe NVMe, 프로토콜 단위 테스트 통과; 게스트 검증 필요 |
 | Metal 화면 출력 | MetalKit 텍스처 렌더링, 실기 테스트 필요 |
@@ -112,7 +112,7 @@ ARM64 macOS에서 `make test-windows-uefi`는 실제 번들 UEFI가 GOP 프레�
 
 ## 다음 단계
 
-- 실기 EDK2 PEI/DXE 및 Windows ARM64 설치와 부팅 검증, 장치 호환성 보완.
+- 실제 EDK2의 GOP 초기화 후 Windows ARM64 설치와 부팅 검증, 장치 호환성 보완.
 - Windows용 NVMe/USB 저장 장치 호환성 보완, 가상 GPU와 WDDM 드라이버 구현.
 - SMP, 네트워크, 오디오, 스냅샷, 4 KiB TLB 성능 최적화.
 - Windows 11 라이선스 및 보안/하드웨어 요구사항을 갖춘 환경 검증.

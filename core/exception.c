@@ -136,6 +136,29 @@ static uint64_t psci(HvCpu *cpu, uint64_t fn) {
         fprintf(stderr, "psci %#llx x1 %#llx x2 %#llx x3 %#llx pc %llx\n", (unsigned long long)fn, (unsigned long long)cpu->x[1],
                 (unsigned long long)cpu->x[2], (unsigned long long)cpu->x[3], (unsigned long long)cpu->pc);
     switch ((uint32_t)fn) {
+    /* Arm SMCCC and the firmware TRNG ABI. EDK2 uses these before exposing
+       EFI_RNG_PROTOCOL; never substitute a deterministic PRNG. The host
+       arc4random_buf supplies OS-backed cryptographic randomness. */
+    case 0x80000000: return 0x10001; /* SMCCC 1.1 */
+    case 0x84000050: return 0x10000; /* TRNG 1.0 */
+    case 0x84000051:                /* TRNG_FEATURES */
+        switch((uint32_t)cpu->x[1]) {
+        case 0x84000050: case 0x84000051: case 0x84000053: case 0xc4000053: return 0;
+        default:return (uint64_t)-1; /* optional UUID not supplied */
+        }
+    case 0x84000053: case 0xc4000053: {
+        unsigned word_bytes=(uint32_t)fn==0xc4000053?8:4;
+        uint64_t bits=cpu->x[1];
+        if(!bits||bits>24*word_bytes)return (uint64_t)-2;
+        uint8_t entropy[24]={0};
+        unsigned bytes=(unsigned)((bits+7)/8);
+        arc4random_buf(entropy,bytes);
+        if(bits&7)entropy[bytes-1]&=(uint8_t)((1u<<(bits&7))-1);
+        for(unsigned i=0;i<3;i++){
+            uint64_t v=0;memcpy(&v,entropy+i*word_bytes,word_bytes);cpu->x[3-i]=v;
+        }
+        return 0;
+    }
     case 0x84000000: return 0x10000;                         /* PSCI_VERSION: 1.0 */
     case 0x84000006: return 2;                               /* MIGRATE_INFO_TYPE: no trusted OS */
     case 0x84000008:                                         /* SYSTEM_OFF */
