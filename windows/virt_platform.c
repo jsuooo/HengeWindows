@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "virt_platform.h"
 #include <string.h>
+#include <stdio.h>
 
 typedef struct { unsigned char data[4096], strings[1024]; size_t n, ns; int error; } Dtb;
 static void be32(unsigned char *p, uint32_t x) { p[0]=x>>24; p[1]=x>>16; p[2]=x>>8; p[3]=x; }
@@ -26,21 +27,24 @@ static void cells(Dtb *d,const char *s,const uint32_t *v,size_t n){
 }
 #define C(d,s,...) cells(d,s,(uint32_t[]){__VA_ARGS__},sizeof((uint32_t[]){__VA_ARGS__})/4)
 #define REG(d,b,n) C(d,"reg",(uint32_t)((b)>>32),(uint32_t)(b),(uint32_t)((n)>>32),(uint32_t)(n))
-size_t win_build_fdt(void *buffer,size_t capacity,uint64_t ram_bytes){
-    if(!buffer || ram_bytes < (64ull<<20) || ram_bytes > (16ull<<30) || ram_bytes%16384) return 0;
+size_t win_build_fdt_config(void *buffer,size_t capacity,uint64_t ram_bytes,unsigned cpus,int tpm){
+    if(!buffer || !cpus || cpus>WIN_MAX_CPUS || ram_bytes < (64ull<<20) || ram_bytes > (16ull<<30) || ram_bytes%16384) return 0;
     Dtb d={0}; Dtb *p=&d;
     begin(p,""); C(p,"#address-cells",2); C(p,"#size-cells",2); C(p,"interrupt-parent",1);
     str(p,"compatible","linux,dummy-virt");str(p,"model","Henge Windows ARM64 experimental virt");
     begin(p,"chosen");str(p,"stdout-path","/pl011@9000000");end(p);
     begin(p,"memory@40000000");str(p,"device_type","memory");REG(p,WIN_RAM_BASE,ram_bytes);end(p);
     begin(p,"cpus");C(p,"#address-cells",1);C(p,"#size-cells",0);
-    begin(p,"cpu@0");str(p,"device_type","cpu");str(p,"compatible","arm,armv8");C(p,"reg",0);str(p,"enable-method","psci");end(p);end(p);
+    for(unsigned i=0;i<cpus;i++){
+        char node[24];snprintf(node,sizeof node,"cpu@%x",i);
+        begin(p,node);str(p,"device_type","cpu");str(p,"compatible","arm,armv8");C(p,"reg",i);str(p,"enable-method","psci");end(p);
+    }end(p);
     /* EDK2 ArmVirtQemuMonitorLib explicitly looks for arm,psci-0.2,
        even when the underlying PSCI implementation is version 1.0. */
     static const char psci_compat[]="arm,psci-1.0\0arm,psci-0.2\0arm,psci";
     begin(p,"psci");prop(p,"compatible",psci_compat,sizeof psci_compat);str(p,"method","hvc");end(p);
     begin(p,"intc@8000000");str(p,"compatible","arm,gic-v3");C(p,"#interrupt-cells",3);C(p,"#address-cells",0);C(p,"phandle",1);prop(p,"interrupt-controller","",0);
-    C(p,"reg",0,(uint32_t)WIN_GICD,0,0x10000,0,(uint32_t)WIN_GICR,0,0x400000);end(p);
+    C(p,"reg",0,(uint32_t)WIN_GICD,0,0x10000,0,(uint32_t)WIN_GICR,0,0x20000*cpus);end(p);
     begin(p,"timer");str(p,"compatible","arm,armv8-timer");C(p,"interrupts",1,13,4,1,14,4,1,11,4,1,10,4);prop(p,"always-on","",0);end(p);
     begin(p,"apb-clock");str(p,"compatible","fixed-clock");C(p,"#clock-cells",0);C(p,"clock-frequency",24000000);C(p,"phandle",2);end(p);
     begin(p,"pl011@9000000");static const char uart[]="arm,pl011\0arm,primecell";prop(p,"compatible",uart,sizeof uart);
@@ -50,6 +54,7 @@ size_t win_build_fdt(void *buffer,size_t capacity,uint64_t ram_bytes){
     REG(p,WIN_RTC,UINT64_C(0x1000));C(p,"interrupts",0,WIN_RTC_IRQ-32,4);C(p,"clocks",2);str(p,"clock-names","apb_pclk");end(p);
     begin(p,"flash@0");str(p,"compatible","cfi-flash");C(p,"reg",0,0,0,0x04000000,0,0x04000000,0,0x04000000);C(p,"bank-width",4);end(p);
     begin(p,"fw-cfg@9020000");str(p,"compatible","qemu,fw-cfg-mmio");REG(p,WIN_FWCFG,UINT64_C(0x18));end(p);
+    if(tpm){begin(p,"tpm@c000000");str(p,"compatible","tcg,tpm-tis-mmio");REG(p,WIN_TPM_BASE,WIN_TPM_SIZE);end(p);}
     begin(p,"pcie@3f000000");str(p,"compatible","pci-host-ecam-generic");str(p,"device_type","pci");
     C(p,"#address-cells",3);C(p,"#size-cells",2);C(p,"#interrupt-cells",1);C(p,"bus-range",0,0);
     REG(p,WIN_PCI_ECAM,WIN_PCI_ECAM_SIZE);C(p,"ranges",0x02000000,0,(uint32_t)WIN_PCI_MMIO,0,(uint32_t)WIN_PCI_MMIO,0,(uint32_t)WIN_PCI_MMIO_SIZE);
@@ -68,6 +73,7 @@ size_t win_build_fdt(void *buffer,size_t capacity,uint64_t ram_bytes){
     for(size_t i=0;i<10;i++)be32(b+4*i,header[i]);
     memcpy(b+56,d.data,d.n);memcpy(b+56+d.n,d.strings,d.ns);return total;
 }
+size_t win_build_fdt(void *buffer,size_t capacity,uint64_t ram_bytes){return win_build_fdt_config(buffer,capacity,ram_bytes,1,0);}
 int win_firmware_valid(const void *prefix,size_t prefix_len,uint64_t size){
     if(!prefix || prefix_len<4 || size<4 || size>WIN_FLASH_SIZE || size%4)return 0;
     const unsigned char *p=prefix;

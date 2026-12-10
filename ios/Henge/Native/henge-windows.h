@@ -3,9 +3,9 @@
 #define HENGE_WINDOWS_H
 #include <stddef.h>
 #include <stdint.h>
-/* Experimental single-vCPU ARM64 firmware board. Only use from the Windows
+/* Experimental multi-vCPU ARM64 firmware board. Only use from the Windows
  * fork's exclusive UI; shares the process-wide Henge JIT cache. */
-int henge_windows_start(const char *firmware, const char *media, const char *target, const char *cache_dir, const char *vars_path, const char *vars_template, unsigned ram_mb, int ram_mode, char *err, size_t err_size);
+int henge_windows_start(const char *firmware, const char *media, const char *target, const char *cache_dir, const char *vars_path, const char *vars_template, unsigned ram_mb, int ram_mode, unsigned cpus, const char *tpm_path, char *err, size_t err_size);
 void henge_windows_stop(void);
 void henge_windows_key(uint8_t usage,int down);
 void henge_windows_mouse(int dx,int dy,unsigned buttons);

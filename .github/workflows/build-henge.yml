@@ -27,10 +27,12 @@ on:
       - "ios/Henge/Windows*.swift"
       - "ios/scripts/package_ipa.sh"
       - "ios/scripts/fetch_windows_firmware.sh"
+      - "ios/scripts/build_windows_tpm.sh"
       - "windows/**"
       - "devices/**"
       - "core/**"
       - "ios/Henge/Native/henge-windows.c"
+      - "ios/Henge/Native/henge-windows.h"
       - "tests/test_windows*"
 
 env:
@@ -50,10 +52,14 @@ jobs:
       - uses: actions/checkout@v4
       - name: Fetch pinned firmware
         run: bash ios/scripts/fetch_windows_firmware.sh
+      - name: Install native TPM library
+        run: brew install libtpms pkg-config
       - name: Boot real ArmVirtQemu to GOP
         run: |
           set -o pipefail
-          make test-windows-jit test-windows-uefi 2>&1 | tee uefi-boot.log
+          make test-windows-jit test-windows-tpm test-windows-uefi 2>&1 | tee uefi-boot.log
+          state_dir="$(mktemp -d)"
+          build/test_windows_uefi ios/Henge/Resources/edk2-secure-code.fd ios/Henge/Resources/edk2-secure-vars.fd 4 "$state_dir" 2>&1 | tee -a uefi-boot.log
       - name: Upload UEFI serial and runtime log
         if: always()
         uses: actions/upload-artifact@v4
@@ -96,7 +102,7 @@ jobs:
       - name: Install build tools
         run: |
           set -euxo pipefail
-          brew install xcodegen meson ninja pkg-config
+          brew install xcodegen meson ninja pkg-config autoconf automake libtool autoconf-archive
           # Runner images ship rustup; add the iOS target if it's missing.
           rustup target add aarch64-apple-ios || {
             curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
@@ -136,7 +142,11 @@ jobs:
 
       - name: Validate the Windows platform and ARM64 JIT diagnostic
         working-directory: Henge
-        run: make test-windows-platform test-windows-boot test-windows-storage test-windows-jit
+        run: make test-windows-platform test-windows-boot test-windows-storage test-windows-tis test-windows-jit
+
+      - name: Build the iOS TPM 2.0 engine
+        working-directory: Henge
+        run: bash ios/scripts/build_windows_tpm.sh
 
       - name: Build the engine
         working-directory: Henge

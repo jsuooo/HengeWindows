@@ -6,6 +6,7 @@
 #include "../../../windows/ram_backing.h"
 #include "../../../windows/acpi.h"
 #include "../../../windows/pflash.h"
+#include "../../../windows/tpm_backend.h"
 #include "xhci.h"
 #include "dispatch.h"
 #include "sysreg.h"
@@ -30,7 +31,8 @@
 extern HengeDualMapping *henge_ios_jit_get_mapping(void);
 typedef struct {
     HvMachine m;
-    HvCpu cpu;
+    HvCpu cpus[WIN_MAX_CPUS];
+    unsigned ncpus;
     HvGic *gic;
     HvPl011 *uart;
     HvPl031 *rtc;
@@ -43,6 +45,7 @@ typedef struct {
     WinAcpi acpi;
     WinRam backing;
     WinPflash vars;
+    WinTpm tpm;
     void *flash,*ram;
     uint64_t ram_size;
     int machine_attempted;
@@ -72,9 +75,11 @@ static uint64_t tick(HvMachine *m,HvCpu *c){
     Board *b=m->tick_opaque;
     hv_dev_lock(m);
     uint64_t deadline=hv_timer_update(b->gic,c);
-    hv_pl031_tick(b->rtc);
-    hv_virtio_blk_poll(b->blk);
-    if(b->usb)hv_xhci_poll(b->usb);
+    if(c->index==0){
+        hv_pl031_tick(b->rtc);
+        hv_virtio_blk_poll(b->blk);
+        if(b->usb)hv_xhci_poll(b->usb);
+    }
     hv_dev_unlock(m);
     return deadline;
 }
@@ -88,6 +93,7 @@ static void destroy(Board *b){
     if(b->gic){pthread_mutex_destroy(&b->gic->mu);free(b->gic);}
     if(b->usb){pthread_mutex_destroy(&b->usb->mu);free(b->usb);}
     free(b->uart);free(b->rtc);free(b->pcie);
+    win_tpm_close(&b->tpm);
     win_pflash_close(&b->vars);
     if(b->flash && b->flash!=MAP_FAILED)munmap(b->flash,WIN_FLASH_SIZE);
     win_ram_close(&b->backing);
@@ -95,7 +101,19 @@ static void destroy(Board *b){
 }
 static void *kick(void *context){
     Board *b=context;
-    while(!atomic_load(&b->done)){usleep(1000);hv_cpu_kick(&b->cpu);}
+    while(!atomic_load(&b->done)){usleep(1000);hv_machine_kick_all(&b->m);}
+    return NULL;
+}
+static void *run_secondary(void *context){
+    HvCpu*c=context;
+#ifndef HENGE_WINDOWS_HOST_TEST
+    hv_vm_cpu_qos();
+#endif
+    int reason=hv_run(c);
+    if(!c->halted){
+        char msg[128];snprintf(msg,sizeof msg,"[Secondary CPU %u exited unexpectedly: %d]\n",c->index,reason);message(msg);
+        hv_machine_halt(c->m,HV_HALT_HOST);
+    }
     return NULL;
 }
 static void *run(void *context){
@@ -103,13 +121,23 @@ static void *run(void *context){
 #ifndef HENGE_WINDOWS_HOST_TEST
     hv_vm_cpu_qos();
 #endif
-    pthread_t ticker;
-    int started=pthread_create(&ticker,NULL,kick,b)==0;
-    int reason=started ? hv_run(&b->cpu) : -1;
+    pthread_t ticker,threads[WIN_MAX_CPUS];
+    unsigned started_cpus=1;
+    pthread_attr_t attr;pthread_attr_init(&attr);pthread_attr_setstacksize(&attr,8u<<20);
+    for(unsigned i=1;i<b->ncpus;i++){
+        if(pthread_create(&threads[i],&attr,run_secondary,&b->cpus[i]))break;
+        started_cpus++;
+    }
+    pthread_attr_destroy(&attr);
+    int started=started_cpus==b->ncpus && pthread_create(&ticker,NULL,kick,b)==0;
+    if(!started)message("[Could not start all vCPU threads]\n");
+    int reason=started ? hv_run(&b->cpus[0]) : -1;
+    hv_machine_halt(&b->m,HV_HALT_HOST);
     atomic_store(&b->done,1);
     if(started)pthread_join(ticker,NULL);
+    for(unsigned i=1;i<started_cpus;i++)pthread_join(threads[i],NULL);
     char msg[200];
-    snprintf(msg,sizeof msg,"\n[CPU exit=%d halt=%d PC=0x%llx]\n",reason,b->cpu.halted,(unsigned long long)b->cpu.pc);
+    snprintf(msg,sizeof msg,"\n[CPU exit=%d halt=%d PC=0x%llx]\n",reason,b->cpus[0].halted,(unsigned long long)b->cpus[0].pc);
     message(msg);
     pthread_mutex_lock(&lock);
     destroy(b);active=NULL;state=2;
@@ -147,7 +175,7 @@ static int guest_write(void *opaque,uint64_t addr,const void *src,size_t size){
     hv_dma_written(&b->m,addr,size);return 0;
 }
 int henge_windows_start(const char *firmware,const char *disk,const char *target,const char *cache_dir,
-                        const char *vars_path,const char *vars_template,unsigned ram_mb,int ram_mode,char *err,size_t cap){
+                        const char *vars_path,const char *vars_template,unsigned ram_mb,int ram_mode,unsigned cpu_count,const char *tpm_path,char *err,size_t cap){
     pthread_mutex_lock(&lock);
     if(active){if(err&&cap)snprintf(err,cap,"A firmware session is already running.");pthread_mutex_unlock(&lock);return -1;}
     const char *why="Not enough memory for the board.";
@@ -158,9 +186,11 @@ int henge_windows_start(const char *firmware,const char *disk,const char *target
 #endif
     char ram_error[512];
     if(ram_mb<128 || ram_mb>16384 || ram_mb%128){why="Choose 128–16384 MiB RAM, in multiples of 128.";goto fail;}
+    if(!cpu_count||cpu_count>WIN_MAX_CPUS||cpu_count>HV_MAX_CPUS){why="Choose 1–8 vCPUs.";goto fail;}
     b=calloc(1,sizeof *b);
     if(!b)goto fail;
-    b->disk.fd=b->disk.wfd=b->target_disk.fd=b->target_disk.wfd=b->backing.fd=b->vars.fd=-1;
+    b->disk.fd=b->disk.wfd=b->target_disk.fd=b->target_disk.wfd=b->backing.fd=b->vars.fd=b->tpm.fd=-1;
+    b->ncpus=cpu_count;
     b->ram_size=(uint64_t)ram_mb<<20;
     b->flash=mmap(NULL,WIN_FLASH_SIZE,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANON,-1,0);
     if(b->flash==MAP_FAILED)goto fail;
@@ -179,7 +209,8 @@ int henge_windows_start(const char *firmware,const char *disk,const char *target
         why="Cannot open/create UEFI variable flash.";goto fail;
     }
     if(load_firmware(b,firmware)){why="Select a raw ARM64 firmware image (4 bytes–64 MiB); ISO, VHDX, PE and QCOW2 are not firmware.";goto fail;}
-    if(!win_build_fdt(b->ram,WIN_FDT_CAP,b->ram_size)){why="Could not build the guest device tree.";goto fail;}
+    if(tpm_path&&*tpm_path && win_tpm_open(&b->tpm,tpm_path)){why="Cannot initialize TPM 2.0 persistent state. Existing state was not reset.";goto fail;}
+    if(!win_build_fdt_config(b->ram,WIN_FDT_CAP,b->ram_size,cpu_count,tpm_path&&*tpm_path)){why="Could not build the guest device tree.";goto fail;}
     b->machine_attempted=1;
 #ifdef HENGE_WINDOWS_HOST_TEST
     if(hv_machine_init(&b->m,64u<<20))goto fail;
@@ -191,20 +222,23 @@ int henge_windows_start(const char *firmware,const char *disk,const char *target
     if(hv_machine_add_ram(&b->m,WIN_FLASH_BASE,WIN_FLASH_SIZE,b->flash,1) ||
        hv_machine_add_ram(&b->m,WIN_RAM_BASE,b->ram_size,b->ram,0))goto fail;
     b->m.cntvoff=hv_counter();
-    hv_cpu_reset(&b->cpu,&b->m);
-    b->cpu.mpidr=0x80000000;
-    b->cpu.pc=WIN_FLASH_BASE;
-    b->cpu.x[0]=WIN_RAM_BASE;
+    for(unsigned i=0;i<cpu_count;i++){
+        HvCpu*c=&b->cpus[i];hv_cpu_reset_index(c,&b->m,i);
+        c->mpidr=0x80000000u|i;c->off=i!=0;
+    }
+    b->cpus[0].pc=WIN_FLASH_BASE;b->cpus[0].x[0]=WIN_RAM_BASE;
     b->gic=hv_gicv3_create(&b->m,WIN_GICD,WIN_GICR);
     b->uart=hv_pl011_create(&b->m,b->gic,WIN_UART,WIN_UART_IRQ);
     b->rtc=hv_pl031_create(&b->m,b->gic,WIN_RTC,WIN_RTC_IRQ);
     b->pcie=hv_pcie_create(&b->m,b->gic,WIN_PCI_ECAM,WIN_PCI_ECAM_SIZE,WIN_PCI_MMIO,WIN_PCI_MMIO_SIZE,WIN_PCI_IRQ);
     b->uart->output=uart_out;
     win_fwcfg_init(&b->fw,WIN_RAM_BASE,b->ram_size,b,guest_read,guest_write);
-    if(win_acpi_build(&b->acpi)||win_acpi_register(&b->acpi,&b->fw)){
+    b->fw.cpus=cpu_count;
+    if(win_acpi_build_config(&b->acpi,cpu_count,tpm_path&&*tpm_path)||win_acpi_register(&b->acpi,&b->fw)){
         why="Cannot publish ACPI tables.";goto fail;
     }
     if(hv_machine_add_mmio(&b->m,WIN_VAR_BASE,WIN_VAR_SIZE,&b->vars,win_pflash_read,win_pflash_write,"UEFI-vars"))goto fail;
+    if(b->tpm.initialized && hv_machine_add_mmio(&b->m,WIN_TPM_BASE,WIN_TPM_SIZE,&b->tpm.tis,win_tpm_tis_read,win_tpm_tis_write,"TPM2-TIS"))goto fail;
     if(hv_machine_add_mmio(&b->m,WIN_FWCFG,0x18,&b->fw,win_fwcfg_read,win_fwcfg_write,"fw_cfg"))goto fail;
     int iso_media=0;
     if(disk && *disk){
@@ -238,6 +272,8 @@ int henge_windows_start(const char *firmware,const char *disk,const char *target
     message("[Experimental ARM64 UEFI / ACPI / RAM framebuffer board]\n");
     char ram_log[128];snprintf(ram_log,sizeof ram_log,"[Guest RAM: %u MiB; %s]\n",ram_mb,b->backing.file_backed?"disk-backed mapping (OS page cache)":"anonymous physical mapping");
     message(ram_log);
+    snprintf(ram_log,sizeof ram_log,"[ARM64 vCPUs: %u, PSCI SMP]\n",cpu_count);message(ram_log);
+    if(b->tpm.initialized)message("[TPM 2.0: libtpms software TPM, persistent private state]\n");
     if(iso_media)message("[Boot media: USB DVD-ROM (read-only)]\n");
     if(b->nvme)message("[System disk: PCIe NVMe]\n");
     active=b;state=1;
@@ -267,7 +303,7 @@ size_t henge_windows_serial_input(const char *data,size_t length){
         hv_dev_lock(&active->m);
         while(n<length && hv_pl011_receive(active->uart,(uint8_t)data[n]))n++;
         hv_dev_unlock(&active->m);
-        hv_cpu_wake(&active->cpu);
+        hv_cpu_wake(&active->cpus[0]);
     }
     pthread_mutex_unlock(&lock);
     return n;

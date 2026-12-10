@@ -11,12 +11,33 @@
 #include <string.h>
 #include <unistd.h>
 static HvMachine machine;
-static HvCpu cpu;
+static HvCpu cpu, secondary;
 static char logbuf[256];
 static size_t log_len;
 static void output(void *unused,uint8_t c){
     (void)unused;
     assert(log_len<sizeof logbuf-1);logbuf[log_len++]=(char)c;
+}
+static void*secondary_run(void*unused){(void)unused;hv_run(&secondary);return NULL;}
+static void smp_test(void){
+    uint32_t *code=aligned_alloc(16384,16384);
+    uint64_t *ram=aligned_alloc(16384,16384);
+    assert(code&&ram);memset(code,0,16384);memset(ram,0,16384);
+    const uint32_t entry[]={0xd2880001,0xf9000020,0x52800100,0x72b08000,0xd4000002};
+    // CPU1 writes its PSCI context to guest RAM at 0x4000, then powers off the VM.
+    memcpy(code+64,entry,sizeof entry);
+    assert(hv_machine_init(&machine,8u<<20)==0);
+    assert(!hv_machine_add_ram(&machine,0,16384,code,1));
+    assert(!hv_machine_add_ram(&machine,0x4000,16384,ram,0));
+    hv_cpu_reset_index(&cpu,&machine,0);hv_cpu_reset_index(&secondary,&machine,1);
+    cpu.mpidr=0x80000000;secondary.mpidr=0x80000001;secondary.off=1;
+    pthread_t thread;assert(!pthread_create(&thread,NULL,secondary_run,NULL));
+    cpu.x[0]=0xc4000003;cpu.x[1]=1;cpu.x[2]=0x100;cpu.x[3]=0x12345678;
+    assert(!hv_exception_insn(&cpu,0xd4000002,0)&&cpu.x[0]==0);
+    assert(!pthread_join(thread,NULL));assert(ram[0]==0x12345678);
+    assert(secondary.halted==HV_HALT_SHUTDOWN);
+    hv_machine_free(&machine);free(ram);free(code);
+    puts("PASS: PSCI CPU_ON starts a second vCPU which executes real guest code");
 }
 int main(void){
     alarm(20);
@@ -44,5 +65,6 @@ int main(void){
     hv_machine_free(&machine);
     pthread_mutex_destroy(&gic->mu);free(gic);free(uart);free(flash);
     puts("PASS: Henge JIT executed ARM64 diagnostic; UART output and PSCI shutdown verified");
+    smp_test();
     return 0;
 }

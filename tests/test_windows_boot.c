@@ -33,8 +33,8 @@ static unsigned dma(WinFwCfg*fw,uint32_t select_op,uint32_t len,uint64_t address
     return be32(ram);
 }
 static unsigned sum(const uint8_t*p,size_t n){unsigned k=0;for(size_t i=0;i<n;i++)k+=p[i];return k&255;}
-static void test_acpi(WinAcpi*a){
-    assert(win_acpi_build(a)==0);assert(a->tables_len<sizeof a->tables);
+static void test_acpi(WinAcpi*a,unsigned cpus,int tpm){
+    assert(win_acpi_build_config(a,cpus,tpm)==0);assert(a->tables_len<sizeof a->tables);
     assert(a->loader_len%128==0);assert(!memcmp(a->rsdp,"RSD PTR ",8));
     /* Simulate EDK2 table-loader relocation and checksum commands. */
     const uint64_t base=UINT64_C(0x123400000);
@@ -56,18 +56,20 @@ static void test_acpi(WinAcpi*a){
     }
     assert(sum(a->rsdp,20)==0&&sum(a->rsdp,36)==0);
     uint64_t xsdt=le64(a->rsdp+24)-base;assert(xsdt<a->tables_len);
-    const uint8_t*x=a->tables+xsdt;assert(!memcmp(x,"XSDT",4)&&le32(x+4)==68&&sum(x,68)==0);
-    const char*sig[]={"FACP","APIC","GTDT","MCFG"};
-    for(unsigned i=0;i<4;i++){
+    const uint8_t*x=a->tables+xsdt;assert(!memcmp(x,"XSDT",4)&&le32(x+4)==68+8*(unsigned)tpm&&sum(x,68+8*tpm)==0);
+    const char*sig[]={"FACP","APIC","GTDT","MCFG","TPM2"};
+    for(unsigned i=0;i<4u+(unsigned)tpm;i++){
         uint64_t off=le64(x+36+i*8)-base;assert(off<a->tables_len);
         const uint8_t*t=a->tables+off;assert(!memcmp(t,sig[i],4)&&sum(t,le32(t+4))==0);
+        if(i==1){assert(le32(t+4)==44+80*cpus+24+16);for(unsigned j=0;j<cpus;j++){const uint8_t*g=t+44+80*j;assert(g[0]==11&&g[1]==80&&le32(g+8)==j&&le64(g+68)==j);}}
+        if(i==4){assert(le32(t+4)==52&&le32(t+48)==6);}
         if(i==0){uint64_t dsdt=le64(t+140)-base;assert(dsdt<a->tables_len);assert(!memcmp(a->tables+dsdt,"DSDT",4));}
     }
     /* Fresh unrelocated tables are what the actual guest receives. */
-    assert(win_acpi_build(a)==0);
+    assert(win_acpi_build_config(a,cpus,tpm)==0);
 }
 static void test_dma(void){
-    WinAcpi a;test_acpi(&a);
+    WinAcpi a;test_acpi(&a,4,1);test_acpi(&a,1,0);
     WinFwCfg fw;win_fwcfg_init(&fw,WIN_RAM_BASE,sizeof ram,NULL,read_ram,write_ram);
     assert(win_acpi_register(&a,&fw)==0);
     win_fwcfg_write(&fw,8,0x0100,2);assert(win_fwcfg_read(&fw,0,4)==3);

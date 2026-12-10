@@ -2,3 +2,8 @@ build/
 /ios/Henge/Resources/edk2-aarch64-code.fd
 /ios/Henge/Resources/edk2-arm-vars.fd
 /ios/Henge/Resources/edk2-licenses.txt
+/ios/Henge/Resources/openssl-license.txt
+/ios/Henge/Resources/libtpms-license.txt
+/ios/Henge/Resources/edk2-secure-code.fd
+/ios/Henge/Resources/edk2-secure-vars.fd
+/ios/Henge/Resources/edk2-secure-license.txt

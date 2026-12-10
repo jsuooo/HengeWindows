@@ -29,7 +29,7 @@ static void check_table(WinAcpi*a,uint8_t*p,unsigned len){unsigned o=offset(a,p)
 
 /* Minimal AML for PCI host enumeration and interrupt routing. Two-byte
  * PkgLength is used for reproducible bounds-checked package construction. */
-typedef struct{uint8_t b[1024];size_t n;int bad;} Aml;
+typedef struct{uint8_t b[2048];size_t n;int bad;} Aml;
 static void raw(Aml*a,const void*p,size_t n){if(n>sizeof a->b-a->n){a->bad=1;return;}memcpy(a->b+a->n,p,n);a->n+=n;}
 static void byte(Aml*a,uint8_t b){raw(a,&b,1);}
 static void name(Aml*a,const char*s){raw(a,s,4);}
@@ -60,41 +60,55 @@ static void uart(Aml*a){
     r[12]=0x89;le16(r+13,6);r[15]=1;r[16]=1;le32(r+17,WIN_UART_IRQ);r[21]=0x79;
     buffer(a,"_CRS",r,sizeof r);endpack(a,p);
 }
-static size_t dsdt(Aml*a){
-    size_t p=pack(a,0x10);byte(a,0x5c);name(a,"_SB_");pci(a);uart(a);endpack(a,p);
+static size_t dsdt(Aml*a,unsigned cpus,int tpm){
+    size_t p=pack(a,0x10);byte(a,0x5c);name(a,"_SB_");pci(a);uart(a);
+    for(unsigned i=0;i<cpus;i++){char id[4]={'C','P','U',(char)('0'+i)};size_t c=device(a,id);str(a,"_HID","ACPI0007");num(a,"_UID",i);endpack(a,c);}
+    if(tpm){size_t d=device(a,"TPM0");str(a,"_HID","MSFT0101");num(a,"_UID",0);num(a,"_STA",15);
+        uint8_t r[14]={0x86,9,0,1};le32(r+4,(uint32_t)WIN_TPM_BASE);le32(r+8,(uint32_t)WIN_TPM_SIZE);r[12]=0x79;
+        buffer(a,"_CRS",r,sizeof r);endpack(a,d);}
+    endpack(a,p);
     return a->bad?0:a->n;
 }
-int win_acpi_build(WinAcpi*a){
+int win_acpi_build_config(WinAcpi*a,unsigned cpus,int tpm){
+    if(!cpus||cpus>WIN_MAX_CPUS)return -1;
     memset(a,0,sizeof *a);
-    Aml aml={0};size_t aml_len=dsdt(&aml);if(!aml_len)return -1;
+    Aml aml={0};size_t aml_len=dsdt(&aml,cpus,tpm);if(!aml_len)return -1;
     uint8_t*d=table(a,"DSDT",(unsigned)(36+aml_len),2);if(!d)return -1;memcpy(d+36,aml.b,aml_len);
     uint8_t*f=table(a,"FACP",276,6);
-    uint8_t*m=table(a,"APIC",44+80+24+16,5);
+    unsigned madt_len=44+80*cpus+24+16;
+    uint8_t*m=table(a,"APIC",madt_len,5);
     uint8_t*g=table(a,"GTDT",104,3);
     uint8_t*c=table(a,"MCFG",60,1);
-    uint8_t*x=table(a,"XSDT",36+4*8,1);
+    /* TPM2 table Start Method 6 = memory-mapped TIS/FIFO. No CRB area. */
+    uint8_t*t=tpm?table(a,"TPM2",52,4):NULL;
+    unsigned refs_count=tpm?5:4;
+    uint8_t*x=table(a,"XSDT",36+refs_count*8,1);
+    if(tpm&&!t)return -1;
+    if(t)le32(t+48,6);
     if(!f||!m||!g||!c||!x)return -1;
     /* HW-reduced FADT, PSCI via HVC, 64-bit DSDT reference. */
     le32(f+112,1u<<20);le16(f+129,3);f[131]=3;le64(f+140,offset(a,d));
-    /* MADT: GICC (one CPU), GICv3 distributor, redistributor range. */
-    uint8_t*i=m+44;i[0]=11;i[1]=80;le32(i+12,1);le64(i+68,0);
-    i+=80;i[0]=12;i[1]=24;le64(i+8,WIN_GICD);i[20]=3;
-    i+=24;i[0]=14;i[1]=16;le64(i+4,WIN_GICR);le32(i+12,0x20000);
+    /* MADT: GICC (one per CPU), GICv3 distributor, redistributor range. */
+    uint8_t*i=m+44;
+    for(unsigned j=0;j<cpus;j++,i+=80){i[0]=11;i[1]=80;le32(i+8,j);le32(i+12,1);le64(i+68,j);}
+    i[0]=12;i[1]=24;le64(i+8,WIN_GICD);i[20]=3;
+    i+=24;i[0]=14;i[1]=16;le64(i+4,WIN_GICR);le32(i+12,0x20000*cpus);
     le64(g+36,UINT64_MAX);le32(g+48,29);le32(g+52,4);le32(g+56,30);le32(g+60,4);
     le32(g+64,27);le32(g+68,4);le32(g+72,26);le32(g+76,4);le64(g+80,UINT64_MAX);
     le64(c+44,WIN_PCI_ECAM); /* segment 0, buses 0..0 */
-    uint8_t *refs[]={f,m,g,c};for(unsigned j=0;j<4;j++)le64(x+36+j*8,offset(a,refs[j]));
+    uint8_t *refs[]={f,m,g,c,t};for(unsigned j=0;j<refs_count;j++)le64(x+36+j*8,offset(a,refs[j]));
     memcpy(a->rsdp,"RSD PTR ",8);memcpy(a->rsdp+9,"HENGE ",6);a->rsdp[15]=2;
     le32(a->rsdp+20,36);le64(a->rsdp+24,offset(a,x));
     alloc(a,tables);alloc(a,rsdp);
     pointer(a,tables,tables,offset(a,f)+140,8);
-    for(unsigned j=0;j<4;j++)pointer(a,tables,tables,offset(a,x)+36+j*8,8);
+    for(unsigned j=0;j<refs_count;j++)pointer(a,tables,tables,offset(a,x)+36+j*8,8);
     pointer(a,rsdp,tables,24,8);
-    check_table(a,d,(unsigned)(36+aml_len));check_table(a,f,276);check_table(a,m,164);
-    check_table(a,g,104);check_table(a,c,60);check_table(a,x,68);
+    check_table(a,d,(unsigned)(36+aml_len));check_table(a,f,276);check_table(a,m,madt_len);
+    check_table(a,g,104);check_table(a,c,60);if(t)check_table(a,t,52);check_table(a,x,36+refs_count*8);
     checksum(a,rsdp,8,0,20);checksum(a,rsdp,32,0,36);
     return 0;
 }
+int win_acpi_build(WinAcpi*a){return win_acpi_build_config(a,1,0);}
 int win_acpi_register(WinAcpi*a,WinFwCfg*fw){
     return win_fwcfg_add_file(fw,tables,a->tables,(uint32_t)a->tables_len)||
            win_fwcfg_add_file(fw,rsdp,a->rsdp,sizeof a->rsdp)||

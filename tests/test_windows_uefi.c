@@ -8,10 +8,12 @@
 #include <stdint.h>
 #include <string.h>
 int main(int argc,char**argv){
-    if(argc!=3)return 2;
+    if(argc<3||argc>5)return 2;
+    unsigned cpus=argc>=4?(unsigned)atoi(argv[3]):1;
+    const char*tpm=argc>=5?argv[4]:"";
     alarm(100);
     char err[512]={0},log[65536];
-    if(henge_windows_start(argv[1],"","","/tmp","",argv[2],512,1,err,sizeof err)){
+    if(henge_windows_start(argv[1],"","","/tmp","",argv[2],512,1,cpus,tpm,err,sizeof err)){
         fprintf(stderr,"UEFI board start failed: %s\n",err);return 1;
     }
     int gop=0;

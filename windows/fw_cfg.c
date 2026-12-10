@@ -6,7 +6,7 @@ static uint32_t getbe32(const uint8_t *p){return (uint32_t)p[0]<<24|(uint32_t)p[
 static uint64_t getbe64(const uint8_t *p){return (uint64_t)getbe32(p)<<32|getbe32(p+4);}
 static uint64_t swap(uint64_t v,unsigned n){uint64_t o=0;while(n--){o=(o<<8)|(v&255);v>>=8;}return o;}
 void win_fwcfg_init(WinFwCfg *c,uint64_t base,uint64_t size,void *opaque,WinGuestRead read,WinGuestWrite write){
-    memset(c,0,sizeof *c);c->ram_base=base;c->ram_bytes=size;c->opaque=opaque;c->read=read;c->write=write;
+    memset(c,0,sizeof *c);c->cpus=1;c->ram_base=base;c->ram_bytes=size;c->opaque=opaque;c->read=read;c->write=write;
     if(read&&write)win_fwcfg_add_file(c,"etc/ramfb",c->ramfb_config,sizeof c->ramfb_config);
 }
 int win_fwcfg_add_file(WinFwCfg *c,const char *name,const void *data,uint32_t size){
@@ -30,7 +30,7 @@ static uint8_t data(WinFwCfg *c,uint32_t i){
     case 0:return i<4?(uint8_t)"QEMU"[i]:0;
     case 1:return i==0?(c->read&&c->write?3:1):0;
     case 3:return i<8?(uint8_t)(c->ram_bytes>>(8*i)):0;
-    case 5:case 0x0f:return i==0?1:0;
+    case 5:case 0x0f:return i<2?(uint8_t)((c->cpus?c->cpus:1)>>(8*i)):0;
     case 0x19:return directory(c,i);
     default:if(c->selector>=FW_FILE_FIRST && c->selector-FW_FILE_FIRST<c->file_count){
         WinFwFile *f=&c->files[c->selector-FW_FILE_FIRST];return i<f->size?f->data[i]:0;

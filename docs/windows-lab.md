@@ -10,7 +10,7 @@ Windows, Apple ROM 및 Microsoft/Apple 설치 파일은 포함하지 않습니�
 
 iPad Pro M4에서 Henge 자체 AArch64→AArch64 JIT와 MMU를 재사용해
 Windows 11 ARM64를 구동하는 독립적인 범용 보드입니다.
-x86-64 Windows 자체의 부팅을 지원하지 않으며 현재 단일 vCPU입니다.
+x86-64 Windows 자체의 부팅을 지원하지 않으며 1~8개의 ARM64 vCPU 구성을 제공합니다.
 
 ## 기능 및 검증 상태
 
@@ -26,7 +26,10 @@ x86-64 Windows 자체의 부팅을 지원하지 않으며 현재 단일 vCPU입�
 | Metal 화면 출력 | MetalKit 텍스처 렌더링, 실기 테스트 필요 |
 | USB 키보드 및 마우스 | 범용 xHCI HID 모델, 게스트 테스트 필요 |
 | Windows ARM64 설치/부팅 | 펌웨어 기반 구현 진행, 실제 OS 부팅 미검증 |
-| DirectX/WDDM GPU 가속, TPM, Secure Boot, 네트워크 | 미구현 |
+| TPM 2.0 | libtpms 기반 소프트웨어 TPM, TIS FIFO 및 디스크별 NV 상태 보존; Windows 검증 필요 |
+| Secure Boot | Debian AAVMF Secure Boot 펌웨어와 Microsoft-enrolled 변수; Windows 서명 검증 실기 테스트 필요 |
+| 다중 vCPU | 1~8개, PSCI CPU_ON/OFF, FDT/MADT/GIC 토폴로지 |
+| DirectX/WDDM GPU 가속, 네트워크 | 미구현 |
 
 Metal은 게스트의 선형 GOP/RAMFB 프레임버퍼를 iPad GPU로 표시합니다.
 Windows 내부 Direct3D 명령을 Metal로 번역하는 가상 GPU는 아닙니다.
@@ -57,7 +60,9 @@ export HUSK="$HOME/Documents/Coding/Husk"
 ios/scripts/fetch_deps.sh
 tools/build_ios_restore.sh
 bash ios/scripts/fetch_windows_firmware.sh
-make test-windows-platform test-windows-boot test-windows-storage test-windows-jit
+brew install autoconf automake libtool autoconf-archive pkg-config libtpms
+bash ios/scripts/build_windows_tpm.sh
+make test-windows-platform test-windows-boot test-windows-storage test-windows-tis test-windows-jit test-windows-tpm
 make ios-lib
 HENGE_ENTITLEMENTS=Henge/Henge.personal.entitlements ios/scripts/package_ipa.sh
 ```
@@ -92,13 +97,24 @@ ISO는 USB xHCI의 읽기 전용 DVD-ROM (SCSI BOT, 2048바이트 섹터)으로,
 NVMe 및 USB MSC의 기본 명령과 DMA는 테스트했으나 Windows 드라이버의 실제 호환성은 미검증입니다.
 32/64/128 GiB 시스템 디스크는 sparse raw 파일이며 기존 파일은 덮어쓰지 않습니다.
 설치 종료 및 재부팅 시 ISO를 Clear하고 Boot system disk로 같은 파일을 다시 부팅합니다.
-TPM 2.0, Secure Boot와 다중 vCPU는 아직 구현되지 않았으므로 Windows 11의 정식 설치 요구사항은 충족하지 않습니다.
+## TPM 2.0, Secure Boot, 다중 vCPU
+
+기본값은 4 vCPU, 4 GiB 이상 RAM, TPM 2.0 활성화, Secure Boot 활성화입니다.
+1~8 vCPU 중 선택할 수 있으며 설정은 다음 부팅부터 적용됩니다. Windows 11 설치 미디어에는 2개 이상 vCPU를 선택해야 합니다.
+TPM은 [libtpms v0.10.3](https://github.com/stefanberger/libtpms/tree/v0.10.3)과 [OpenSSL 3.5.6](https://github.com/openssl/openssl/tree/openssl-3.5.6)을 기기용 정적 라이브러리로 빌드합니다.
+TIS MMIO, ACPI MSFT0101 및 TPM2 테이블로 노출하며 가상 디스크별 TPM 상태를 유지합니다.
+하드웨어 Secure Enclave 또는 하드웨어 TPM의 격리/원격 증명과는 다릅니다.
+Secure Boot 모드는 [Debian AAVMF](https://packages.debian.org/trixie/qemu-efi-aarch64)의 서명 검증 가능 코드와 Microsoft 공개 키가 등록된 변수를 사용하며 별도의 변수 파일에 저장합니다.
+외부 펌웨어의 실제 Secure Boot 상태는 해당 펌웨어의 정책에 따릅니다.
+BitLocker 사용 후 TPM/UEFI 키 변경, TPM 상태 파일 삭제 또는 다른 시스템 디스크 연결은 복구 키를 요구할 수 있습니다.
+Windows 설치 성공, Windows가 보는 TPM/Secure Boot 상태, measured boot 및 BitLocker는 아직 실제 Windows에서 검증하지 않았습니다.
+
 
 ## 테스트
 
 Linux x86_64:
 ```sh
-make test-windows-platform test-windows-boot test-windows-storage
+make test-windows-platform test-windows-boot test-windows-storage test-windows-tis
 gcc -std=gnu11 -Wall -Wextra -Werror -Icore -Ihost -Idevices -Iwindows -fsyntax-only \
   tests/test_windows_jit.c ios/Henge/Native/henge-windows.c
 ```
@@ -114,7 +130,7 @@ ARM64 macOS에서 `make test-windows-uefi`는 실제 번들 UEFI가 GOP 프레�
 
 - 실제 EDK2의 GOP 초기화 후 Windows ARM64 설치와 부팅 검증, 장치 호환성 보완.
 - Windows용 NVMe/USB 저장 장치 호환성 보완, 가상 GPU와 WDDM 드라이버 구현.
-- SMP, 네트워크, 오디오, 스냅샷, 4 KiB TLB 성능 최적화.
+- Windows SMP, TPM, Secure Boot 및 measured boot 실기 검증; 네트워크, 오디오, 스냅샷, 4 KiB TLB 성능 최적화.
 - Windows 11 라이선스 및 보안/하드웨어 요구사항을 갖춘 환경 검증.
 
 ## 소스 구조
@@ -129,3 +145,5 @@ ARM64 macOS에서 `make test-windows-uefi`는 실제 번들 UEFI가 GOP 프레�
 
 원본 core, devices, host 및 macOS 측 기능은 소스에 유지됩니다.
 수정 코드는 원본과 동일한 GPL-2.0-or-later로 배포합니다.
+
+번들에는 libtpms, OpenSSL 및 Debian EDK2의 라이선스 고지가 포함됩니다. OpenSSL 3의 Apache-2.0 라이선스와 결합한 앱 배포는 GPL-3.0 호환 조건을 따릅니다.

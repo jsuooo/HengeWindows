@@ -10,5 +10,6 @@ typedef struct {
 } WinAcpi;
 /* Build relocatable ACPI tables and standard QEMU table-loader commands. */
 int win_acpi_build(WinAcpi *a);
+int win_acpi_build_config(WinAcpi *a,unsigned cpus,int tpm);
 int win_acpi_register(WinAcpi *a,WinFwCfg *fw);
 #endif

@@ -15,6 +15,9 @@ struct WindowsLabView: View {
     @State private var importKind: ImportKind = .firmware
     @State private var picking = false
     @State private var showWindowsDownload = false
+    @AppStorage("henge.windows.vcpus") private var vcpus = 4
+    @AppStorage("henge.windows.secureBoot") private var secureBoot = true
+    @AppStorage("henge.windows.tpm2") private var tpmEnabled = true
     @AppStorage("henge.windows.ramMiB") private var ram = 4096
     @AppStorage("henge.windows.ramMode") private var ramMode = 0
     @State private var varsTemplate: URL?
@@ -29,8 +32,8 @@ struct WindowsLabView: View {
     @State private var jitReady = JITBootstrap.ready
 
     private enum ImportKind { case firmware, disk, vars }
-    private var bundledFirmware: URL? { Bundle.main.url(forResource: "edk2-aarch64-code", withExtension: "fd") }
-    private var bundledVars: URL? { Bundle.main.url(forResource: "edk2-arm-vars", withExtension: "fd") }
+    private var bundledFirmware: URL? { Bundle.main.url(forResource: secureBoot ? "edk2-secure-code" : "edk2-aarch64-code", withExtension: "fd") }
+    private var bundledVars: URL? { Bundle.main.url(forResource: secureBoot ? "edk2-secure-vars" : "edk2-arm-vars", withExtension: "fd") }
     private var busy: Bool { state == 1 || state == 3 }
     private var status: String {
         switch state {
@@ -60,7 +63,14 @@ struct WindowsLabView: View {
 
                     VStack(alignment: .leading, spacing: 12) {
                         Text("Virtual hardware").font(.headline)
-                        LabeledContent("Processor", value: "ARM64 • 1 vCPU")
+                        LabeledContent("Processor", value: "ARM64")
+                        Picker("Virtual CPUs", selection: $vcpus) {
+                            ForEach([1, 2, 4, 6, 8], id: \.self) { Text("\($0) vCPUs").tag($0) }
+                        }
+                        Toggle("TPM 2.0 (virtual)", isOn: $tpmEnabled)
+                        Toggle("Secure Boot (UEFI)", isOn: $secureBoot).disabled(firmware != nil)
+                        Text(firmware == nil ? "Secure Boot uses bundled Microsoft-enrolled UEFI keys. TPM state is saved per system disk. Do not change these settings after enabling BitLocker without a recovery key." : "Custom firmware: Secure Boot policy is controlled by the imported firmware and variables.")
+                            .font(.caption).foregroundStyle(.secondary)
                         LabeledContent("Board", value: "GICv3 / PCIe / PL011")
                         Picker("Guest RAM", selection: $ram) {
                             ForEach([128, 256, 512, 1024, 2048, 3072, 4096, 5120, 6144, 8192, 10240, 12288, 16384], id: \.self) {
@@ -315,6 +325,8 @@ struct WindowsLabView: View {
             guard disk != nil || target != nil || firmware != nil else {
                 error = "Download or attach a Windows 11 ARM64 ISO, or attach an existing system disk."; return
             }
+            if firmware == nil && secureBoot && varsTemplate != nil { error = "Clear the custom UEFI vars template to use bundled Secure Boot keys."; return }
+            if vcpus < 2 && disk != nil { error = "Windows 11 requires at least 2 vCPUs."; return }
             if ram < 4096 && disk != nil { error = "Windows 11 requires at least 4096 MiB guest RAM."; return }
         }
         let firmwarePath = diagnostic ? "" : (firmware ?? bundledFirmware)?.path ?? ""
@@ -322,11 +334,15 @@ struct WindowsLabView: View {
         let targetPath = diagnostic ? "" : target?.path ?? ""
         let cache = FileManager.default.temporaryDirectory.path
         let varsPath: String
+        let tpmPath: String
         do {
             let root = try FileManager.default.url(for: .documentDirectory, in: .userDomainMask,
                 appropriateFor: nil, create: true).appendingPathComponent("WindowsLab", isDirectory: true)
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-            varsPath = root.appendingPathComponent(firmware == nil ? "uefi-vars-armvirt-v10.2.fd" : "uefi-vars.fd").path
+            let identity = target?.lastPathComponent ?? "default"
+            let varsName = firmware == nil && secureBoot && !diagnostic ? "uefi-secure-\(identity).fd" : (firmware == nil ? "uefi-vars-armvirt-v10.2.fd" : "uefi-vars.fd")
+            varsPath = diagnostic ? "" : root.appendingPathComponent(varsName).path
+            tpmPath = diagnostic || !tpmEnabled ? "" : root.appendingPathComponent("TPM2-\(identity)", isDirectory: true).path
         } catch {
             self.error = error.localizedDescription
             return
@@ -338,8 +354,10 @@ struct WindowsLabView: View {
                     cache.withCString { cp in
                         varsPath.withCString { vp in
                             template.withCString { vt in
-                                message.withUnsafeMutableBufferPointer { buf in
-                                    henge_windows_start(fp, dp, tp, cp, vp, vt, UInt32(ram), Int32(ramMode), buf.baseAddress, buf.count)
+                                tpmPath.withCString { tpm in
+                                    message.withUnsafeMutableBufferPointer { buf in
+                                        henge_windows_start(fp, dp, tp, cp, vp, vt, UInt32(ram), Int32(ramMode), UInt32(diagnostic ? 1 : vcpus), tpm, buf.baseAddress, buf.count)
+                                    }
                                 }
                             }
                         }

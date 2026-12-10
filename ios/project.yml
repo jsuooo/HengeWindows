@@ -66,6 +66,8 @@ targets:
           - "$(inherited)"
           # The engine (make ios-lib) and what its network needs (scripts/fetch_deps.sh).
           - "-lhengevm"
+          - "-ltpms"
+          - "-lcrypto"
           # The installer (tools/build_ios_restore.sh): libirecovery, usbmuxd, idevicerestore and their libraries.
           - "-lhengerestore"
           - "-lz"

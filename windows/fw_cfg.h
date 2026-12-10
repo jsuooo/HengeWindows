@@ -11,7 +11,7 @@ typedef int (*WinGuestRead)(void *,uint64_t,void *,size_t);
 typedef int (*WinGuestWrite)(void *,uint64_t,const void *,size_t);
 typedef struct { char name[56]; const uint8_t *data; uint32_t size; } WinFwFile;
 typedef struct {
-    uint16_t selector;
+    uint16_t selector,cpus;
     uint32_t offset;
     uint64_t ram_bytes,dma_addr,ram_base;
     void *opaque;
