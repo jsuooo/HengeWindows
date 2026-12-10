@@ -29,6 +29,8 @@ int main(void){
     cpu.x[0]=0x80000000;assert(hv_exception_insn(&cpu,0xd4000002,0)==0);assert(cpu.x[0]==0x10001);
     cpu.x[0]=0x84000050;assert(hv_exception_insn(&cpu,0xd4000002,0)==0);assert(cpu.x[0]==0x10000);
     cpu.x[0]=0x84000051;cpu.x[1]=0xc4000053;assert(!hv_exception_insn(&cpu,0xd4000002,0)&&cpu.x[0]==0);
+    cpu.x[0]=0x84000051;cpu.x[1]=0x84000052;assert(!hv_exception_insn(&cpu,0xd4000002,0)&&cpu.x[0]==0);
+    cpu.x[0]=0x84000052;assert(!hv_exception_insn(&cpu,0xd4000002,0)&&cpu.x[0]==0x9b27de93);
     cpu.x[0]=0xc4000053;cpu.x[1]=7;assert(!hv_exception_insn(&cpu,0xd4000002,0)&&cpu.x[0]==0);
     assert(cpu.x[1]==0&&cpu.x[2]==0&&cpu.x[3]<128);
     cpu.x[0]=0xc4000053;cpu.x[1]=193;assert(!hv_exception_insn(&cpu,0xd4000002,0)&&cpu.x[0]==(uint64_t)-2);

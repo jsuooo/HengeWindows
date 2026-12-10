@@ -143,9 +143,12 @@ static uint64_t psci(HvCpu *cpu, uint64_t fn) {
     case 0x84000050: return 0x10000; /* TRNG 1.0 */
     case 0x84000051:                /* TRNG_FEATURES */
         switch((uint32_t)cpu->x[1]) {
-        case 0x84000050: case 0x84000051: case 0x84000053: case 0xc4000053: return 0;
-        default:return (uint64_t)-1; /* optional UUID not supplied */
+        case 0x84000050: case 0x84000051: case 0x84000052: case 0x84000053: case 0xc4000053: return 0;
+        default:return (uint64_t)-1;
         }
+    case 0x84000052: /* stable, non-secret Henge TRNG implementation UUID */
+        cpu->x[1]=0x44e9650c;cpu->x[2]=0x9b6e87bf;cpu->x[3]=0xfd06c00a;
+        return 0x9b27de93;
     case 0x84000053: case 0xc4000053: {
         unsigned word_bytes=(uint32_t)fn==0xc4000053?8:4;
         uint64_t bits=cpu->x[1];
