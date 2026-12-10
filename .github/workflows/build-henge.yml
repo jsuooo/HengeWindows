@@ -40,6 +40,27 @@ env:
   IOS_DEPS: ${{ github.workspace }}/Husk/build/ios-arm64/sysroot
 
 jobs:
+  uefi-smoke:
+    # Independent of the much larger iOS dependency build; a genuine failure
+    # should be visible while the debugging IPA still builds in parallel.
+    runs-on: xcode-27
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch pinned firmware
+        run: bash ios/scripts/fetch_windows_firmware.sh
+      - name: Boot real ArmVirtQemu to GOP
+        run: |
+          set -o pipefail
+          make test-windows-uefi 2>&1 | tee uefi-boot.log
+      - name: Upload UEFI serial and runtime log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: HengeWindowsLab-uefi-log-${{ github.sha }}
+          path: uefi-boot.log
+          if-no-files-found: ignore
+
   build:
     # Xcode 27 image (arm64, GA since Oct 2026). Plain `xcode-27` is a standard
     # runner, so it's free on public repos; `xcode-27-xlarge` is a paid larger
@@ -115,13 +136,6 @@ jobs:
       - name: Validate the Windows platform and ARM64 JIT diagnostic
         working-directory: Henge
         run: make test-windows-platform test-windows-boot test-windows-storage test-windows-jit
-
-      # Keep the IPA available for on-device debugging even if real EDK2
-      # does not reach GOP. The step itself reports failure, not a fake pass.
-      - name: Experimental real UEFI boot smoke test
-        continue-on-error: true
-        working-directory: Henge
-        run: make test-windows-uefi
 
       - name: Build the engine
         working-directory: Henge

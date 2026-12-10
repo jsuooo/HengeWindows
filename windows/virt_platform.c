@@ -35,7 +35,10 @@ size_t win_build_fdt(void *buffer,size_t capacity,uint64_t ram_bytes){
     begin(p,"memory@40000000");str(p,"device_type","memory");REG(p,WIN_RAM_BASE,ram_bytes);end(p);
     begin(p,"cpus");C(p,"#address-cells",1);C(p,"#size-cells",0);
     begin(p,"cpu@0");str(p,"device_type","cpu");str(p,"compatible","arm,armv8");C(p,"reg",0);str(p,"enable-method","psci");end(p);end(p);
-    begin(p,"psci");str(p,"compatible","arm,psci-1.0");str(p,"method","hvc");end(p);
+    /* EDK2 ArmVirtQemuMonitorLib explicitly looks for arm,psci-0.2,
+       even when the underlying PSCI implementation is version 1.0. */
+    static const char psci_compat[]="arm,psci-1.0\0arm,psci-0.2\0arm,psci";
+    begin(p,"psci");prop(p,"compatible",psci_compat,sizeof psci_compat);str(p,"method","hvc");end(p);
     begin(p,"intc@8000000");str(p,"compatible","arm,gic-v3");C(p,"#interrupt-cells",3);C(p,"#address-cells",0);C(p,"phandle",1);prop(p,"interrupt-controller","",0);
     C(p,"reg",0,(uint32_t)WIN_GICD,0,0x10000,0,(uint32_t)WIN_GICR,0,0x400000);end(p);
     begin(p,"timer");str(p,"compatible","arm,armv8-timer");C(p,"interrupts",1,13,4,1,14,4,1,11,4,1,10,4);prop(p,"always-on","",0);end(p);

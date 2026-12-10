@@ -11,7 +11,7 @@ static void fdt_test(uint64_t ram){
     assert(n>56 && be(dt)==0xd00dfeed && be(dt+4)==n);
     uint32_t start=be(dt+8),s=be(dt+12),ss=be(dt+32),structure=be(dt+36);
     assert(start==56 && start+structure==s && s+ss==n);
-    char node[64]=""; int depth=0, ended=0,found_memory=0,found_psci=0,found_pci=0,found_uart=0;
+    char node[64]=""; int depth=0, ended=0,found_memory=0,found_psci=0,found_psci_compat=0,found_pci=0,found_uart=0;
     size_t i=start;
     while(i<s){
         uint32_t token=be(dt+i);i+=4;
@@ -26,13 +26,17 @@ static void fdt_test(uint64_t ram){
                 assert(l==16 && be(dt+i)==0 && be(dt+i+4)==WIN_RAM_BASE);
                 assert(((uint64_t)be(dt+i+8)<<32|be(dt+i+12))==ram);found_memory++;
             }
+            if(!strcmp(node,"psci") && !strcmp(key,"compatible")){
+                static const char expected[]="arm,psci-1.0\0arm,psci-0.2\0arm,psci";
+                assert(l==sizeof expected&&!memcmp(dt+i,expected,l));found_psci_compat++;
+            }
             if(!strcmp(node,"psci") && !strcmp(key,"method")){assert(l==4&&!memcmp(dt+i,"hvc",4));found_psci++;}
             if(!strcmp(node,"pcie@3f000000")&&!strcmp(key,"reg")){assert(l==16&&be(dt+i+4)==WIN_PCI_ECAM);found_pci++;}
             if(!strcmp(node,"pl011@9000000")&&!strcmp(key,"reg")){assert(l==16&&be(dt+i+4)==WIN_UART);found_uart++;}
             i+=(l+3)&~3u;
         } else if(token==9){assert(depth==0 && i==s);ended=1;break;} else assert(0);
     }
-    assert(ended&&found_memory==1&&found_psci==1&&found_pci==1&&found_uart==1);
+    assert(ended&&found_memory==1&&found_psci==1&&found_psci_compat==1&&found_pci==1&&found_uart==1);
 }
 int main(void){
     fdt_test(128ull<<20);fdt_test(4ull<<30);
