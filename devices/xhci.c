@@ -152,6 +152,11 @@ static const uint8_t mouse_config_desc[] = {
 };
 static const char *const mouse_strings[]={NULL,"Henge","Henge USB Mouse","1"};
 static const struct HvXhciDev mouse_dev={mouse_strings,mouse_device_desc,mouse_config_desc,mouse_report_desc,sizeof mouse_report_desc};
+static const uint8_t cd_device_desc[]={18,1,0,2,0,0,0,64,0xf4,0x1a,2,0,0,1,1,2,3,1};
+static const uint8_t cd_config_desc[]={9,2,32,0,1,1,0,0x80,50,9,4,0,0,2,8,6,0x50,0,7,5,0x81,2,0,2,0,7,5,2,2,0,2,0};
+static const uint8_t cd_qualifier[]={10,6,0,2,0,0,0,64,1,0};
+static const char *const cd_strings[]={NULL,"Henge","Henge USB DVD-ROM","1"};
+static const struct HvXhciDev cd_dev={cd_strings,cd_device_desc,cd_config_desc,NULL,0};
 static int xlog(void) {
     static int on = -1;
     if (on < 0) on = getenv("HV_XHCI_LOG") != NULL;
@@ -333,7 +338,7 @@ static void tp_select(HvXhci *x, int reg) {
 /* Answer a SETUP on endpoint 0. Returns the reply length (data to send for IN
    requests), or -1 to stall. */
 static int control(HvXhci *x, int slot, const uint8_t setup[8], uint8_t *out, int max) {
-    const struct HvXhciDev *d = x->generic_mouse && x->slots[slot].dev==1 ? &mouse_dev : &devs[x->slots[slot].dev];
+    const struct HvXhciDev *d = x->slots[slot].dev==2 ? &cd_dev : x->generic_mouse && x->slots[slot].dev==1 ? &mouse_dev : &devs[x->slots[slot].dev];
     uint8_t type = setup[0], req = setup[1];
     uint16_t value = (uint16_t)(setup[2] | setup[3] << 8);
     if (xlog()) fprintf(stderr, "xhci: request %02x %02x value %04x len %u\n", type, req, value, setup[6] | setup[7] << 8);
@@ -351,7 +356,8 @@ static int control(HvXhci *x, int slot, const uint8_t setup[8], uint8_t *out, in
     if (type == 0x80 && req == 6) { /* GET_DESCRIPTOR (device) */
         uint8_t dt = value >> 8, idx = value & 0xff;
         if (dt == 1) src = d->device_desc, len = 18;
-        else if (dt == 2) src = d->config_desc, len = 34;
+        else if (dt == 2) src = d->config_desc, len = d==&cd_dev?32:34;
+        else if(dt==6 && d==&cd_dev) src=cd_qualifier,len=10;
         else if (dt == 3) {
             if (idx == 0) {
                 tmp[0] = 4, tmp[1] = 3, tmp[2] = 0x09, tmp[3] = 0x04; /* English (US) */
@@ -366,7 +372,12 @@ static int control(HvXhci *x, int slot, const uint8_t setup[8], uint8_t *out, in
                 return -1;
         } else
             return -1; /* no device qualifier: full speed only */
+    } else if (d==&cd_dev && type==0xa1 && req==0xfe) {
+        tmp[0]=0;src=tmp;len=1;
+    } else if(d==&cd_dev && type==0x21 && req==0xff){
+        hv_cdrom_reset(&x->cdrom);return 0;
     } else if (type == 0x81 && req == 6) { /* GET_DESCRIPTOR (interface): HID, report */
+        if(d==&cd_dev)return -1;
         if ((value >> 8) == 0x22) src = d->report_desc, len = (int)d->report_desc_len;
         else if ((value >> 8) == 0x21) src = d->config_desc + 18, len = 9;
         else return -1;
@@ -385,6 +396,7 @@ static int control(HvXhci *x, int slot, const uint8_t setup[8], uint8_t *out, in
     } else if (type == 0x81 && req == 10) { /* GET_INTERFACE */
         tmp[0] = 0;
         src = tmp, len = 1;
+    } else if(d==&cd_dev && (type&0x60)==0x20){return -1;
     } else if (type == 0xa1 && req == 1) { /* GET_REPORT: wValue is (type << 8) | report ID */
         if (x->slots[slot].dev == 0) src = x->state, len = 8;
         else if(x->generic_mouse){tmp[0]=x->mouse_buttons;tmp[1]=tmp[2]=0;src=tmp;len=3;}
@@ -499,12 +511,46 @@ static void run_ep0(HvXhci *x, int slot) {
     }
 }
 
+/* Bulk-only transport, including split guest DMA buffers. */
+static void run_cdrom(HvXhci*x,int slot,int dci){
+    if(dci!=3&&dci!=4)return;
+    HvXhciRing*r=&x->slots[slot].ep[dci];
+    uint32_t trb[4];uint64_t at;
+    unsigned total=0;
+    for(unsigned budget=0;budget<4096&&ring_peek(x,r,trb,&at);budget++){
+        int type=(trb[3]>>10)&63;
+        uint32_t want=trb[2]&0x1ffff;
+        uint64_t pa=(uint64_t)trb[1]<<32|trb[0];
+        if(type==7){ // Event Data TRB
+            ring_advance(r);event(x,pa,(CC_SUCCESS<<24)|(total&0xffffff),32u<<10|4u|(unsigned)dci<<16|(unsigned)slot<<24);total=0;continue;
+        }
+        if(type!=TRB_NORMAL){ring_advance(r);continue;}
+        uint8_t data[131072];
+        int n=-1;
+        if(dci==4){
+            if(!want)n=0;
+            else if(trb[3]&64){if(want<=8){memcpy(data,trb,want);n=hv_cdrom_out(&x->cdrom,data,want);}}
+            else if(want&&hv_phys_ptr(x->m,pa,want)&&!hv_phys_read(x->m,pa,data,want))n=hv_cdrom_out(&x->cdrom,data,want);
+        }else{
+            n=hv_cdrom_in(&x->cdrom,data,want);
+            if(n>0){HvRam*mem=hv_ram_lookup(x->m,pa);if(!mem||mem->readonly||!hv_phys_ptr(x->m,pa,(unsigned)n)||hv_phys_write(x->m,pa,data,(unsigned)n))n=-1;}
+        }
+        ring_advance(r);
+        if(n<0){transfer_event(x,at,CC_STALL,0,slot,dci);set_ep_state(x,slot,dci,2);x->slots[slot].ep_running[dci]=0;return;}
+        total+=(unsigned)n;
+        if((trb[3]&32)||((trb[3]&4)&&(unsigned)n<want)){
+            transfer_event(x,at,(unsigned)n<want?CC_SHORT_PACKET:CC_SUCCESS,want-(unsigned)n,slot,dci);
+            total=0;
+        }
+    }
+}
+
 /* Give the device's waiting reports to the interrupt IN endpoint's posted transfers. */
 static void run_ep_in(HvXhci *x, int slot) {
     struct HvXhciSlot *s = &x->slots[slot];
     int dci = -1;
     for (int d = 2; d < HV_XHCI_EPS; d++) if (s->ep_running[d]) { dci = d; break; }
-    if (s->dev < 0 || dci < 0) return;
+    if (s->dev < 0 || s->dev==2 || dci < 0) return;
     HvXhciRing *r = &s->ep[dci];
     uint32_t trb[4];
     uint64_t at;
@@ -572,7 +618,7 @@ static int address_device(HvXhci *x, int slot, uint64_t input, int bsr) {
     rd(x, input + 64, ep0, 32);
     int port = slot_ctx[6]; /* root hub port number, dword 1 bits 23:16 */
     int dev = port - 1;
-    if (dev < 0 || dev >= HV_XHCI_DEVICES) return CC_TRB_ERROR;
+    if (dev < 0 || (unsigned)dev >= x->ports) return CC_TRB_ERROR;
     x->slots[slot].dev = dev;
     uint32_t dw3 = (uint32_t)(bsr ? 1 : 2) << 27 | (uint32_t)(bsr ? 0 : slot); /* default or addressed; address = slot */
     memcpy(slot_ctx + 12, &dw3, 4);
@@ -718,7 +764,7 @@ static void run_commands(HvXhci *x) {
 /* Port 1 is the full-speed keyboard; port 2 is the high-speed trackpad, as the real
    Magic Trackpad 2 is. */
 static void port_connect(HvXhci *x) {
-    for (int p = 0; p < HV_XHCI_PORTS; p++) {
+    for (int p = 0; p < (int)x->ports; p++) {
         x->portsc[p] = PORT_PP | PORT_CCS | PORT_CSC | (uint32_t)(p ? SPEED_HIGH : SPEED_FULL) << PORT_SPEED_SHIFT | 7u << PORT_PLS_SHIFT;
         port_event(x, p);
     }
@@ -752,6 +798,7 @@ static void port_write(HvXhci *x, int p, uint32_t v) {
 /* ---- registers ---- */
 
 static void reset(HvXhci *x) {
+    hv_cdrom_reset(&x->cdrom);
     x->usbcmd = 0;
     x->usbsts = 1; /* halted */
     x->dnctrl = x->config = 0;
@@ -776,7 +823,7 @@ static void reset(HvXhci *x) {
     x->tp_db = 0;
     x->tp_multi_logs = 0;
     x->tp_f1_len = 0;
-    for (int p = 0; p < HV_XHCI_PORTS; p++)
+    for (int p = 0; p < (int)x->ports; p++)
         x->portsc[p] = PORT_PP | PORT_CCS | PORT_CSC | (uint32_t)(p ? SPEED_HIGH : SPEED_FULL) << PORT_SPEED_SHIFT | 7u << PORT_PLS_SHIFT;
     update_irq(x);
 }
@@ -790,9 +837,9 @@ static uint64_t bar_read(HvPciDev *d, int bar, uint64_t off, unsigned size) {
         if (n++ < 60) fprintf(stderr, "xhci: read +%llx (%u)\n", (unsigned long long)off, size);
     }
     if (off < CAPLENGTH) {
-        static const uint32_t cap[8] = {
+        const uint32_t cap[8] = {
             CAPLENGTH | 0x0100u << 16,                           /* CAPLENGTH, HCIVERSION 1.0 */
-            HV_XHCI_SLOTS | (uint32_t)HV_XHCI_INTRS << 8 | (uint32_t)HV_XHCI_PORTS << 24, /* slots, interrupters, ports */
+            HV_XHCI_SLOTS | (uint32_t)HV_XHCI_INTRS << 8 | (uint32_t)x->ports << 24, /* slots, interrupters, ports */
             1u << 4,                                             /* ERST max 2 segments */
             0,
             1u | (uint32_t)(XECP / 4) << 16,                     /* 64-bit addressing, extended caps */
@@ -805,7 +852,7 @@ static uint64_t bar_read(HvPciDev *d, int bar, uint64_t off, unsigned size) {
         if (size == 8 && i + 1 < 8) v |= (uint64_t)cap[i + 1] << 32;
         v >>= 8 * (off & 3);
     } else if (off >= XECP && off < XECP + 16) { /* Supported Protocol: USB 2.0 on every port */
-        static const uint32_t ext[4] = {2u | 0x0200u << 16, 0x20425355, 1u | ((1u << HV_XHCI_PORTS) - 1u) << 8, 0};
+        const uint32_t ext[4] = {2u | 0x0200u << 16, 0x20425355, 1u | x->ports << 8, 0};
         uint32_t i = (uint32_t)(off - XECP) / 4;
         v = ext[i];
         if (size == 8 && i + 1 < 4) v |= (uint64_t)ext[i + 1] << 32;
@@ -821,7 +868,7 @@ static uint64_t bar_read(HvPciDev *d, int bar, uint64_t off, unsigned size) {
         case 0x34: v = x->dcbaap >> 32; break;
         case 0x38: v = x->config; break;
         }
-    } else if (off >= PORTREGS && off < PORTREGS + 16u * HV_XHCI_PORTS) {
+    } else if (off >= PORTREGS && off < PORTREGS + 16u * x->ports) {
         int p = (int)(off - PORTREGS) / 16;
         v = (off - PORTREGS) % 16 == 0 ? x->portsc[p] : 0;
     } else if (off >= RT && off < RT + 0x20 + 32u * HV_XHCI_INTRS) {
@@ -863,7 +910,7 @@ static void bar_write(HvPciDev *d, int bar, uint64_t off, uint64_t v, unsigned s
             if ((v & 1) && !(x->usbcmd & 1)) { /* run */
                 x->usbcmd = (uint32_t)v;
                 x->usbsts &= ~1u;
-                for (int p = 0; p < HV_XHCI_PORTS; p++)
+                for (int p = 0; p < (int)x->ports; p++)
                     if (x->portsc[p] & PORT_CSC) port_event(x, p);
             } else if (!(v & 1)) {
                 x->usbcmd = (uint32_t)v;
@@ -895,7 +942,7 @@ static void bar_write(HvPciDev *d, int bar, uint64_t off, uint64_t v, unsigned s
         case 0x34: set64(&x->dcbaap, r - 0x30, v, size); x->dcbaap &= ~0x3full; break;
         case 0x38: x->config = (uint32_t)v; break;
         }
-    } else if (off >= PORTREGS && off < PORTREGS + 16u * HV_XHCI_PORTS) {
+    } else if (off >= PORTREGS && off < PORTREGS + 16u * x->ports) {
         if ((off - PORTREGS) % 16 == 0) port_write(x, (int)(off - PORTREGS) / 16, (uint32_t)v);
     } else if (off >= RT + 0x20 && off < RT + 0x20 + 32u * HV_XHCI_INTRS) {
         struct HvXhciIntr *it = &x->intr[(off - RT - 0x20) / 32];
@@ -942,6 +989,7 @@ static void bar_write(HvPciDev *d, int bar, uint64_t off, uint64_t v, unsigned s
             if (state != 1) set_ep_state(x, slot, dci, 1);
             x->slots[slot].ep_running[dci] = 1;
             if (dci == 1) run_ep0(x, slot);
+            else if(x->slots[slot].dev==2)run_cdrom(x,slot,dci);
             else run_ep_in(x, slot);
         }
     }
@@ -1136,6 +1184,8 @@ void hv_xhci_poll(HvXhci *x) {
 
 HvXhci *hv_xhci_create(HvMachine *m, HvPcie *bus) {
     HvXhci *x = calloc(1, sizeof *x);
+    if(!x)return NULL;
+    x->ports=2;
     x->m = m;
     pthread_mutex_init(&x->mu, NULL);
     /* QEMU's xHCI IDs. Class 0x0c0330 with revision 0: macOS's IOPCIClassMatch compares all 32 bits. */
@@ -1168,3 +1218,5 @@ void hv_xhci_mouse(HvXhci *x,int dx,int dy,unsigned buttons){
     }while(dx||dy);
     pthread_mutex_unlock(&x->mu);hv_machine_wake(x->m);
 }
+
+void hv_xhci_attach_cdrom(HvXhci*x,HvDisk*d){if(!x||!d)return;x->cdrom.disk=d;hv_cdrom_reset(&x->cdrom);x->ports=3;x->portsc[2]=PORT_PP|PORT_CCS|PORT_CSC|((uint32_t)SPEED_HIGH<<PORT_SPEED_SHIFT)|(7u<<PORT_PLS_SHIFT);}

@@ -20,7 +20,8 @@ struct WindowsLabView: View {
     @State private var varsTemplate: URL?
     @State private var varsScoped = false
     @State private var target: URL?
-    @State private var diskGiB = 64
+    @AppStorage("henge.windows.diskGiB") private var diskGiB = 64
+    @AppStorage("henge.windows.targetName") private var targetName = ""
     @State private var state: Int32 = 0
     @State private var serial = ""
     @State private var input = ""
@@ -28,6 +29,8 @@ struct WindowsLabView: View {
     @State private var jitReady = JITBootstrap.ready
 
     private enum ImportKind { case firmware, disk, vars }
+    private var bundledFirmware: URL? { Bundle.main.url(forResource: "edk2-aarch64-code", withExtension: "fd") }
+    private var bundledVars: URL? { Bundle.main.url(forResource: "edk2-arm-vars", withExtension: "fd") }
     private var busy: Bool { state == 1 || state == 3 }
     private var status: String {
         switch state {
@@ -72,10 +75,10 @@ struct WindowsLabView: View {
                         Text("Auto uses a temporary mapped file if the guest exceeds available iPad RAM. Hot pages stay cached; cold pages may be written to storage. Changes apply on next boot.")
                             .font(.caption).foregroundStyle(.secondary)
                         Divider()
-                        fileRow("Firmware", detail: firmware?.lastPathComponent ?? "Built-in diagnostic",
+                        fileRow("Firmware", detail: firmware?.lastPathComponent ?? (bundledFirmware == nil ? "UEFI missing" : "Bundled ARM64 UEFI"),
                                 choose: { importKind = .firmware; picking = true },
                                 clear: firmware == nil ? nil : { releaseFirmware() })
-                        fileRow("UEFI vars template (optional)", detail: varsTemplate?.lastPathComponent ?? "Blank / saved vars",
+                        fileRow("UEFI vars template (optional)", detail: varsTemplate?.lastPathComponent ?? (firmware == nil ? "Bundled template / saved vars" : "Blank / saved vars"),
                                 choose: { importKind = .vars; picking = true },
                                 clear: varsTemplate == nil ? nil : { releaseVars() })
                         fileRow("Media disk (read-only)", detail: disk?.lastPathComponent ?? "Not attached",
@@ -91,7 +94,7 @@ struct WindowsLabView: View {
                                 error = nil
                             }
                         }
-                        Text("The installer ISO is not the UEFI firmware. Select ARM64 firmware and a system disk separately; Windows boot is still experimental.")
+                        Text("The Windows 11 ARM64 ISO is attached as a USB DVD-ROM. The system disk uses NVMe. Bundled UEFI starts automatically; Windows boot is still experimental.")
                             .font(.caption).foregroundStyle(.secondary)
                         Divider()
                         LabeledContent("System disk", value: target?.lastPathComponent ?? "Not attached")
@@ -101,7 +104,7 @@ struct WindowsLabView: View {
                             }
                             Button("Create or attach private sparse disk") { createDisk() }
                         } else {
-                            Button("Detach system disk") { target = nil }
+                            Button("Detach system disk") { target = nil; targetName = "" }
                         }
                     }
                     .padding(20)
@@ -122,11 +125,12 @@ struct WindowsLabView: View {
                             }.buttonStyle(.borderedProminent)
                         } else {
                             Button { start() } label: {
-                                Label(firmware == nil ? "Run diagnostic" : "Boot firmware",
+                                Label(disk != nil ? "Start Windows installer" : "Boot system disk",
                                       systemImage: "play.fill").frame(maxWidth: .infinity)
                             }.buttonStyle(.borderedProminent)
                         }
                     }
+                    if !busy && jitReady { Button("Run hardware diagnostic") { start(diagnostic: true) } }
                     if busy {
                         VStack(alignment: .leading, spacing: 8) {
                             Label("Metal display • GOP framebuffer", systemImage: "display").font(.headline)
@@ -162,7 +166,7 @@ struct WindowsLabView: View {
                             }
                         }
                     }
-                    Text("Firmware: raw ARM64 reset image, up to 64 MiB. Disk: raw image or experimental ISO (2048-byte VirtIO media). VHDX/QCOW2 are not supported. Use the built-in diagnostic first.")
+                    Text("Firmware: raw ARM64 reset image, up to 64 MiB. Disk: raw image or USB DVD-ROM ISO. VHDX/QCOW2 are not supported. Use the built-in diagnostic first.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: 720)
@@ -193,7 +197,7 @@ struct WindowsLabView: View {
                     varsTemplate = url
                 case .disk:
                     guard ["raw", "img", "iso"].contains(ext) else {
-                        error = "Choose a raw .raw/.img or experimental .iso image."; return
+                        error = "Choose a raw .raw/.img or .iso image."; return
                     }
                     releaseDisk()
                     diskScoped = url.startAccessingSecurityScopedResource()
@@ -227,6 +231,13 @@ struct WindowsLabView: View {
                 refresh()
                 do { try await Task.sleep(nanoseconds: 250_000_000) }
                 catch { break }
+            }
+        }
+        .onAppear {
+            if target == nil, !targetName.isEmpty, targetName == "System-\(diskGiB)GiB.raw" {
+                let root = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+                let url = root.appendingPathComponent("WindowsLab").appendingPathComponent(targetName)
+                if FileManager.default.fileExists(atPath: url.path) { target = url }
             }
         }
         .onChange(of: jit.attachGeneration) { _ in
@@ -287,29 +298,40 @@ struct WindowsLabView: View {
                 error = "A system disk already exists with a different size. It was not changed."; return
             }
             target = url
+            targetName = url.lastPathComponent
             error = nil
         } catch {
             self.error = error.localizedDescription
         }
     }
-    private func start() {
+    private func start(diagnostic: Bool = false) {
         error = nil
         var message = [CChar](repeating: 0, count: 512)
-        let firmwarePath = firmware?.path ?? ""
-        let diskPath = disk?.path ?? ""
-        let targetPath = target?.path ?? ""
+        if !diagnostic {
+            guard firmware != nil || (bundledFirmware != nil && bundledVars != nil) else {
+                error = "ARM64 UEFI files are missing from this build."; return
+            }
+            if disk != nil && target == nil { createDisk(); if target == nil { return } }
+            guard disk != nil || target != nil || firmware != nil else {
+                error = "Download or attach a Windows 11 ARM64 ISO, or attach an existing system disk."; return
+            }
+            if ram < 4096 && disk != nil { error = "Windows 11 requires at least 4096 MiB guest RAM."; return }
+        }
+        let firmwarePath = diagnostic ? "" : (firmware ?? bundledFirmware)?.path ?? ""
+        let diskPath = diagnostic ? "" : disk?.path ?? ""
+        let targetPath = diagnostic ? "" : target?.path ?? ""
         let cache = FileManager.default.temporaryDirectory.path
         let varsPath: String
         do {
             let root = try FileManager.default.url(for: .documentDirectory, in: .userDomainMask,
                 appropriateFor: nil, create: true).appendingPathComponent("WindowsLab", isDirectory: true)
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-            varsPath = root.appendingPathComponent("uefi-vars.fd").path
+            varsPath = root.appendingPathComponent(firmware == nil ? "uefi-vars-armvirt-v10.2.fd" : "uefi-vars.fd").path
         } catch {
             self.error = error.localizedDescription
             return
         }
-        let template = varsTemplate?.path ?? ""
+        let template = diagnostic ? "" : (varsTemplate ?? (firmware == nil ? bundledVars : nil))?.path ?? ""
         let result = firmwarePath.withCString { fp in
             diskPath.withCString { dp in
                 targetPath.withCString { tp in

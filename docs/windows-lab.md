@@ -16,13 +16,13 @@ x86-64 Windows 자체의 부팅을 지원하지 않으며 현재 단일 vCPU입�
 
 | 기능 | 상태 |
 |---|---|
-| ARM64 reset firmware 및 UART/PSCI 진단 | 구현, 실제 ARM64 JIT 검증 필요 |
+| ARM64 reset firmware 및 UART/PSCI 진단 | ARM64 JIT CI 및 iPad 실기 진단 통과 |
 | GICv3, PL011, PL031, generic timer, PCIe ECAM | 기존 Henge 장치 재사용 및 연결 |
 | FDT, fw_cfg DMA, RAMFB 설정 | 구현, 호스트 단위 테스트 |
 | ACPI RSDP/XSDT/FADT/MADT/GTDT/MCFG/DSDT | 생성 및 fw_cfg 전달 구현, 체크섬/재배치 테스트 |
-| UEFI CFI pflash 및 영구 변수 저장 | 구현, EDK2 실행 검증 필요 |
+| UEFI CFI pflash 및 영구 변수 저장 | QEMU v10.2.0의 EDK2 번들 및 변수 저장; 실제 펌웨어 부팅 검증 중 |
 | 128 MiB~16 GiB 가상 RAM | Auto / Physical only / Disk-backed, 다음 부팅 시 적용 |
-| 읽기 전용 raw/실험적 ISO 미디어, sparse 시스템 디스크 | virtio-blk, 게스트 드라이버/부팅 미검증 |
+| 읽기 전용 ISO, sparse 시스템 디스크 | USB MSC DVD-ROM + PCIe NVMe, 프로토콜 단위 테스트 통과; 게스트 검증 필요 |
 | Metal 화면 출력 | MetalKit 텍스처 렌더링, 실기 테스트 필요 |
 | USB 키보드 및 마우스 | 범용 xHCI HID 모델, 게스트 테스트 필요 |
 | Windows ARM64 설치/부팅 | 펌웨어 기반 구현 진행, 실제 OS 부팅 미검증 |
@@ -56,7 +56,8 @@ SideStore가 최종 서명 과정에서 bundle identifier를 바꿀 수 있습�
 export HUSK="$HOME/Documents/Coding/Husk"
 ios/scripts/fetch_deps.sh
 tools/build_ios_restore.sh
-make test-windows-platform test-windows-boot test-windows-jit
+bash ios/scripts/fetch_windows_firmware.sh
+make test-windows-platform test-windows-boot test-windows-storage test-windows-jit
 make ios-lib
 HENGE_ENTITLEMENTS=Henge/Henge.personal.entitlements ios/scripts/package_ipa.sh
 ```
@@ -69,12 +70,12 @@ Build Henge Windows Lab IPA > Run workflow를 이용하세요.
 
 1. SideStore로 빌드된 IPA를 설치합니다.
 2. Enable JIT를 선택하고 StikDebug 또는 지원되는 Henge JIT 도우미로 활성화합니다.
-3. RAM 512 MiB, 외부 펌웨어 및 디스크 없음 상태에서 Run diagnostic을 누릅니다.
+3. RAM 512 MiB, 외부 펌웨어 및 디스크 없음 상태에서 Run hardware diagnostic을 누릅니다.
 4. 목표 직렬 출력: `Henge ARM64 board: UART OK; PSCI shutdown`.
 5. 성공하면 `CPU exit=7 halt=1`로 정지합니다.
-6. QEMU ArmVirt 호환 ARM64 EDK2 raw firmware (.fd/.bin/.rom)를 선택합니다.
-   Windows ISO/VHDX/PE는 firmware가 아닙니다. 필요한 경우 EDK2 변수 템플릿을
-   최초 실행 전에 선택합니다. 기존 저장 변수 파일은 유지됩니다.
+6. QEMU v10.2.0의 공개 ArmVirtQemu EDK2와 변수 템플릿은 IPA에 포함되어 자동 선택됩니다.
+   별도 raw ARM64 펌웨어를 선택할 수도 있습니다. Windows ISO는 펌웨어가 아닙니다.
+   펌웨어 파일과 라이선스는 고정 Git blob 해시를 검사한 후 번들에 넣습니다.
 7. 앱의 **Download Windows 11 ARM64**를 누르고 Microsoft 공식 페이지에서
    ARM64 및 원하는 언어를 선택하면 ISO 파일이 앱 내부에 저장되고 자동 연결됩니다.
    웹 페이지에서 링크 생성이 안 되면 새로 발급받은 공식 Microsoft ISO 직접 URL을
@@ -82,19 +83,22 @@ Build Henge Windows Lab IPA > Run workflow를 이용하세요.
    ISO 파일을 이미 가지고 있다면 기존 파일 선택 기능으로 연결하세요.
    실험적 Windows ARM64 ISO 또는 raw 설치 미디어를 읽기 전용으로 연결하고
    쓰기 가능한 sparse 시스템 디스크를 만들어 연결합니다.
-8. Boot firmware 버튼으로 시작합니다. UEFI 화면이 RAMFB를 설정하면 Metal 뷰에
+8. **Start Windows installer** 버튼으로 실험적 부팅을 시작합니다. ISO를 연결한 상태에서 시스템 디스크가 없으면 자동 생성됩니다. UEFI 화면이 RAMFB를 설정하면 Metal 뷰에
    표시됩니다. 설치 미디어 인식이나 Windows 부팅 성공은 보장하지 않습니다.
    문제 발생 시 직렬 콘솔을 확인합니다.
 
-ISO는 읽기 전용 virtio-blk에 2048바이트 논리 섹터로 연결되며 실제 CD-ROM
-프로토콜이 아닙니다. Windows 및 UEFI의 호환 드라이버가 필요합니다.
+ISO는 USB xHCI의 읽기 전용 DVD-ROM (SCSI BOT, 2048바이트 섹터)으로,
+시스템 디스크는 PCIe NVMe (512바이트 섹터, 128 KiB 최대 전송)로 연결됩니다.
+NVMe 및 USB MSC의 기본 명령과 DMA는 테스트했으나 Windows 드라이버의 실제 호환성은 미검증입니다.
 32/64/128 GiB 시스템 디스크는 sparse raw 파일이며 기존 파일은 덮어쓰지 않습니다.
+설치 종료 및 재부팅 시 ISO를 Clear하고 Boot system disk로 같은 파일을 다시 부팅합니다.
+TPM 2.0, Secure Boot와 다중 vCPU는 아직 구현되지 않았으므로 Windows 11의 정식 설치 요구사항은 충족하지 않습니다.
 
 ## 테스트
 
 Linux x86_64:
 ```sh
-make test-windows-platform test-windows-boot
+make test-windows-platform test-windows-boot test-windows-storage
 gcc -std=gnu11 -Wall -Wextra -Werror -Icore -Ihost -Idevices -Iwindows -fsyntax-only \
   tests/test_windows_jit.c ios/Henge/Native/henge-windows.c
 ```
@@ -102,12 +106,14 @@ gcc -std=gnu11 -Wall -Wextra -Werror -Icore -Ihost -Idevices -Iwindows -fsyntax-
 플랫폼 테스트는 DTB 구조·메모리/장치 주소, firmware 검사, fw_cfg 및 진단 명령
 인코딩을 검사합니다. 부팅 장치 테스트는 ACPI 체크섬과 재배치, fw_cfg DMA/RAMFB
 범위 검증, CFI 변수 저장 및 물리/파일 기반 guest RAM을 확인합니다.
-실제 ARM64 JIT와 iOS Metal 빌드/실행은 Apple 기기에서 검증해야 합니다.
+스토리지 테스트는 USB DVD-ROM의 SCSI READ/INQUIRY/상태와 NVMe 큐 생성, 읽기/쓰기/flush, 경계와 phase wrap을 검사합니다.
+ARM64 macOS에서 `make test-windows-uefi`는 실제 번들 UEFI가 GOP 프레임버퍼를 설정하는지 검사합니다.
+이 스모크 테스트는 Windows 설치 완료를 의미하지 않으며 CI는 실패하는 경우에도 디버깅용 IPA를 빌드합니다.
 
 ## 다음 단계
 
 - 실기 EDK2 PEI/DXE 및 Windows ARM64 설치와 부팅 검증, 장치 호환성 보완.
-- Windows용 저장 장치 드라이버 또는 NVMe, 가상 GPU와 WDDM 드라이버 구현.
+- Windows용 NVMe/USB 저장 장치 호환성 보완, 가상 GPU와 WDDM 드라이버 구현.
 - SMP, 네트워크, 오디오, 스냅샷, 4 KiB TLB 성능 최적화.
 - Windows 11 라이선스 및 보안/하드웨어 요구사항을 갖춘 환경 검증.
 

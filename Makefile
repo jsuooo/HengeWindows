@@ -7,7 +7,7 @@ CORE = $(B)/classify.o $(B)/operands.o $(B)/translate.o $(B)/dispatch.o $(B)/mmu
        $(B)/exception.o $(B)/sysreg.o $(B)/machine.o
 HOST = $(B)/jit_region.o $(B)/enter.o $(B)/disk.o
 DEV = $(B)/pvg_lite.o $(B)/pvg_metal.o $(B)/gicv3.o $(B)/timer.o $(B)/pl011.o $(B)/pl031.o $(B)/cfg.o $(B)/bdif.o $(B)/pcie.o \
-      $(B)/virtio.o $(B)/virtio_blk.o $(B)/virtio_net.o $(B)/virtio_input.o $(B)/virtio_snd.o $(B)/virtio_usb.o $(B)/virtio_balloon.o $(B)/xhci.o $(B)/vmapple.o $(B)/aes.o $(B)/pl061.o $(B)/metallib.o
+      $(B)/virtio.o $(B)/virtio_blk.o $(B)/virtio_net.o $(B)/virtio_input.o $(B)/virtio_snd.o $(B)/virtio_usb.o $(B)/virtio_balloon.o $(B)/xhci.o $(B)/usb_cdrom.o $(B)/vmapple.o $(B)/aes.o $(B)/pl061.o $(B)/metallib.o
 ENGINE = $(CORE) $(HOST)
 METAL_LIBS = -framework Foundation -framework QuartzCore -framework Metal -framework IOSurface -framework CoreGraphics -framework ImageIO -framework UniformTypeIdentifiers
 
@@ -294,3 +294,17 @@ $(B)/test_windows_boot: tests/test_windows_boot.c windows/acpi.c windows/fw_cfg.
 test-windows-boot: $(B)/test_windows_boot
 	$(B)/test_windows_boot
 .PHONY: test-windows-boot
+
+$(B)/test_windows_storage: tests/test_windows_storage.c devices/nvme.c devices/usb_cdrom.c devices/nvme.h devices/usb_cdrom.h | $(B)
+	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -O2 -Icore -Ihost -Idevices $(filter %.c,$^) -o $@
+test-windows-storage: $(B)/test_windows_storage
+	$(B)/test_windows_storage
+.PHONY: test-windows-storage
+
+WIN_UEFI_SRC = windows/virt_platform.c windows/fw_cfg.c windows/ram_backing.c windows/acpi.c windows/pflash.c
+WIN_UEFI_DEV = $(addprefix $(B)/,gicv3.o pl011.o pl031.o timer.o pcie.o virtio.o virtio_blk.o xhci.o usb_cdrom.o nvme.o)
+$(B)/test_windows_uefi: tests/test_windows_uefi.c ios/Henge/Native/henge-windows.c $(WIN_UEFI_SRC) $(ENGINE) $(WIN_UEFI_DEV)
+	$(CC) $(CFLAGS) -DHENGE_WINDOWS_HOST_TEST -Iwindows $^ -o $@
+test-windows-uefi: $(B)/test_windows_uefi
+	$(B)/test_windows_uefi ios/Henge/Resources/edk2-aarch64-code.fd ios/Henge/Resources/edk2-arm-vars.fd
+.PHONY: test-windows-uefi

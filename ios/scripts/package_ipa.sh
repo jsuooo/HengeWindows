@@ -12,6 +12,7 @@ TROLLSTORE=false
 OUT="${HENGE_IPA_OUT:-$HOME/Desktop/HengeWindowsLab.ipa}" # HENGE_IPA_OUT: somewhere else (a trial build that must not replace the one on the Desktop)
 [ "$TROLLSTORE" = true ] && OUT="$HOME/Desktop/HengeWindowsLab.tipa"
 [ -d "$IOS/deps/StikJIT.xcframework" ] || "$IOS/scripts/fetch_deps.sh"
+[ -s "$IOS/Henge/Resources/edk2-aarch64-code.fd" ] && [ -s "$IOS/Henge/Resources/edk2-arm-vars.fd" ] && [ -s "$IOS/Henge/Resources/edk2-licenses.txt" ] || bash "$IOS/scripts/fetch_windows_firmware.sh"
 cd "$IOS"
 xcodegen generate >/dev/null
 DD="$IOS/build/DerivedData"
@@ -28,7 +29,7 @@ xcodebuild -project Henge.xcodeproj -scheme Henge -configuration Release -sdk ip
 grep -E "BUILD" "$DD.buildlog" || true
 APP="$DD/Build/Products/Release-iphoneos/Henge.app"
 rc=0
-for f in "$APP/Henge" "$APP/henge-jit.js" "$APP/PlugIns/HengeJITHelper.appex/HengeJITHelper" \
+for f in "$APP/edk2-aarch64-code.fd" "$APP/edk2-arm-vars.fd" "$APP/edk2-licenses.txt" "$APP/Henge" "$APP/henge-jit.js" "$APP/PlugIns/HengeJITHelper.appex/HengeJITHelper" \
          "$APP/Frameworks/StikJIT.framework/StikJIT" "$APP/Frameworks/StikJIT.framework/Info.plist"; do
     if [ -f "$f" ]; then printf "  ok       %s\n" "${f#$APP/}"; else echo "  MISSING  ${f#$APP/}" >&2; rc=1; fi
 done

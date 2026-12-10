@@ -4,6 +4,7 @@
 #include <pthread.h>
 
 #include "pcie.h"
+#include "usb_cdrom.h"
 
 /* An xHCI USB host controller (xHCI 1.0, one interrupter, 32-byte contexts,
    INTx) with two USB HID devices: a boot keyboard on port 1 and a Magic
@@ -13,7 +14,7 @@
    any thread (hv_xhci_key, hv_xhci_touch); the CPU thread delivers them
    (hv_xhci_poll). */
 #define HV_XHCI_SLOTS 8
-#define HV_XHCI_PORTS 2
+#define HV_XHCI_PORTS 3
 #define HV_XHCI_DEVICES 2
 #define HV_XHCI_INTRS 4
 #define HV_XHCI_EPS 32 /* device context index 1..31 */
@@ -40,6 +41,8 @@ typedef struct HvXhci {
     uint64_t dcbaap;
     HvXhciRing cmd;
     int cmd_running;
+    unsigned ports;
+    HvUsbCdrom cdrom;
     uint32_t portsc[HV_XHCI_PORTS];
     /* interrupters and their event rings (macOS's driver wants at least three) */
     struct HvXhciIntr {
@@ -89,6 +92,7 @@ typedef struct HvXhci {
 
 HvXhci *hv_xhci_create(HvMachine *m, HvPcie *bus);
 /* Any thread: a key went down or up (HID usage page 7 usage, e.g. 4 = A; 0xe0-0xe7 are modifiers). */
+void hv_xhci_attach_cdrom(HvXhci *x, HvDisk *disk);
 void hv_xhci_key(HvXhci *x, uint8_t usage, int down);
 void hv_xhci_mouse(HvXhci *x,int dx,int dy,unsigned buttons);
 /* The same, by Linux input key code (what the host UI produces). */

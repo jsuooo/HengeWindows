@@ -26,6 +26,11 @@ on:
       - "ios/project.yml"
       - "ios/Henge/Windows*.swift"
       - "ios/scripts/package_ipa.sh"
+      - "ios/scripts/fetch_windows_firmware.sh"
+      - "windows/**"
+      - "devices/**"
+      - "ios/Henge/Native/henge-windows.c"
+      - "tests/test_windows*"
 
 env:
   HUSK: ${{ github.workspace }}/Husk
@@ -103,9 +108,20 @@ jobs:
         working-directory: Henge
         run: zsh tools/build_ios_restore.sh
 
+      - name: Fetch pinned ArmVirtQemu firmware
+        working-directory: Henge
+        run: bash ios/scripts/fetch_windows_firmware.sh
+
       - name: Validate the Windows platform and ARM64 JIT diagnostic
         working-directory: Henge
-        run: make test-windows-platform test-windows-boot test-windows-jit
+        run: make test-windows-platform test-windows-boot test-windows-storage test-windows-jit
+
+      # Keep the IPA available for on-device debugging even if real EDK2
+      # does not reach GOP. The step itself reports failure, not a fake pass.
+      - name: Experimental real UEFI boot smoke test
+        continue-on-error: true
+        working-directory: Henge
+        run: make test-windows-uefi
 
       - name: Build the engine
         working-directory: Henge

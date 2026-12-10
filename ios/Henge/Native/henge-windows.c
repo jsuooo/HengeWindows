@@ -15,6 +15,7 @@
 #include "timer.h"
 #include "pcie.h"
 #include "virtio_blk.h"
+#include "nvme.h"
 #include "vm.h"
 #include <pthread.h>
 #include <stdatomic.h>
@@ -35,7 +36,8 @@ typedef struct {
     HvPl031 *rtc;
     HvPcie *pcie;
     HvXhci *usb;
-    HvVirtioBlk *blk, *target_blk;
+    HvVirtioBlk *blk;
+    HvNvme *nvme;
     HvDisk disk, target_disk;
     WinFwCfg fw;
     WinAcpi acpi;
@@ -72,7 +74,6 @@ static uint64_t tick(HvMachine *m,HvCpu *c){
     uint64_t deadline=hv_timer_update(b->gic,c);
     hv_pl031_tick(b->rtc);
     hv_virtio_blk_poll(b->blk);
-    hv_virtio_blk_poll(b->target_blk);
     if(b->usb)hv_xhci_poll(b->usb);
     hv_dev_unlock(m);
     return deadline;
@@ -80,7 +81,7 @@ static uint64_t tick(HvMachine *m,HvCpu *c){
 static void destroy(Board *b){
     if(!b)return;
     hv_virtio_blk_destroy(b->blk);
-    hv_virtio_blk_destroy(b->target_blk);
+    free(b->nvme);
     if(b->target_disk.fd>=0){hv_disk_flush(&b->target_disk);hv_disk_close(&b->target_disk);}
     if(b->disk.fd>=0){hv_disk_flush(&b->disk);hv_disk_close(&b->disk);}
     if(b->machine_attempted)hv_machine_free(&b->m);
@@ -99,7 +100,9 @@ static void *kick(void *context){
 }
 static void *run(void *context){
     Board *b=context;
+#ifndef HENGE_WINDOWS_HOST_TEST
     hv_vm_cpu_qos();
+#endif
     pthread_t ticker;
     int started=pthread_create(&ticker,NULL,kick,b)==0;
     int reason=started ? hv_run(&b->cpu) : -1;
@@ -149,8 +152,10 @@ int henge_windows_start(const char *firmware,const char *disk,const char *target
     if(active){if(err&&cap)snprintf(err,cap,"A firmware session is already running.");pthread_mutex_unlock(&lock);return -1;}
     const char *why="Not enough memory for the board.";
     Board *b=NULL;
+#ifndef HENGE_WINDOWS_HOST_TEST
     HengeDualMapping *jit=henge_ios_jit_get_mapping();
     if(!jit || !jit->rw_addr || !jit->rx_addr){why="Turn on JIT using Henge's debugger setup first.";goto fail;}
+#endif
     char ram_error[512];
     if(ram_mb<128 || ram_mb>16384 || ram_mb%128){why="Choose 128–16384 MiB RAM, in multiples of 128.";goto fail;}
     b=calloc(1,sizeof *b);
@@ -159,7 +164,12 @@ int henge_windows_start(const char *firmware,const char *disk,const char *target
     b->ram_size=(uint64_t)ram_mb<<20;
     b->flash=mmap(NULL,WIN_FLASH_SIZE,PROT_READ|PROT_WRITE,MAP_PRIVATE|MAP_ANON,-1,0);
     if(b->flash==MAP_FAILED)goto fail;
-    if(win_ram_open(&b->backing,b->ram_size,henge_ios_available_memory(),ram_mode,cache_dir,ram_error,sizeof ram_error)){
+#ifdef HENGE_WINDOWS_HOST_TEST
+    uint64_t available=8ull<<30;
+#else
+    uint64_t available=henge_ios_available_memory();
+#endif
+    if(win_ram_open(&b->backing,b->ram_size,available,ram_mode,cache_dir,ram_error,sizeof ram_error)){
         why=ram_error;goto fail;
     }
     b->ram=b->backing.data;
@@ -171,9 +181,13 @@ int henge_windows_start(const char *firmware,const char *disk,const char *target
     if(load_firmware(b,firmware)){why="Select a raw ARM64 firmware image (4 bytes–64 MiB); ISO, VHDX, PE and QCOW2 are not firmware.";goto fail;}
     if(!win_build_fdt(b->ram,WIN_FDT_CAP,b->ram_size)){why="Could not build the guest device tree.";goto fail;}
     b->machine_attempted=1;
+#ifdef HENGE_WINDOWS_HOST_TEST
+    if(hv_machine_init(&b->m,64u<<20))goto fail;
+#else
     size_t jit_size=jit->size;
     if(jit_size>(256u<<20))jit_size=256u<<20; /* initial bring-up keeps overhead modest */
     if(hv_machine_init_jit(&b->m,jit->rx_addr,jit->rw_addr,jit_size))goto fail;
+#endif
     if(hv_machine_add_ram(&b->m,WIN_FLASH_BASE,WIN_FLASH_SIZE,b->flash,1) ||
        hv_machine_add_ram(&b->m,WIN_RAM_BASE,b->ram_size,b->ram,0))goto fail;
     b->m.cntvoff=hv_counter();
@@ -192,11 +206,10 @@ int henge_windows_start(const char *firmware,const char *disk,const char *target
     }
     if(hv_machine_add_mmio(&b->m,WIN_VAR_BASE,WIN_VAR_SIZE,&b->vars,win_pflash_read,win_pflash_write,"UEFI-vars"))goto fail;
     if(hv_machine_add_mmio(&b->m,WIN_FWCFG,0x18,&b->fw,win_fwcfg_read,win_fwcfg_write,"fw_cfg"))goto fail;
+    int iso_media=0;
     if(disk && *disk){
         if(raw_disk_open(&b->disk,disk,1)){why="Cannot open the raw read-only disk (must be sector-aligned).";goto fail;}
-        b->blk=hv_virtio_blk_create(&b->m,b->pcie,&b->disk,HV_VBLK_PLAIN);
-        if(!b->blk){why="Could not create the virtio disk.";goto fail;}
-        unsigned char iso[5];int iso_media=0;
+        unsigned char iso[5];
         for(uint64_t sector=16;sector<32;sector++){
             uint64_t offset=sector*2048+1;
             if(b->disk.size<offset+sizeof iso || hv_disk_read(&b->disk,offset,iso,sizeof iso))break;
@@ -206,22 +219,27 @@ int henge_windows_start(const char *firmware,const char *disk,const char *target
         }
         if(iso_media){
             if(b->disk.size%2048){why="ISO media must be aligned to 2048 bytes.";goto fail;}
-            hv_virtio_blk_set_logical_block_size(b->blk,2048);
+        }else{
+            b->blk=hv_virtio_blk_create(&b->m,b->pcie,&b->disk,HV_VBLK_PLAIN);
+            if(!b->blk){why="Could not create the raw media controller.";goto fail;}
         }
     }
     if(target && *target){
         if(raw_disk_open(&b->target_disk,target,0)){why="Cannot open the private raw system disk.";goto fail;}
-        b->target_blk=hv_virtio_blk_create(&b->m,b->pcie,&b->target_disk,HV_VBLK_PLAIN);
-        if(!b->target_blk){why="Could not create the system disk controller.";goto fail;}
+        b->nvme=hv_nvme_create(&b->m,b->pcie,&b->target_disk);
+        if(!b->nvme){why="Could not create the system disk controller.";goto fail;}
     }
     b->usb=hv_xhci_create(&b->m,b->pcie);
     if(!b->usb){why="Cannot create USB controller.";goto fail;}
     b->usb->generic_mouse=1;
+    if(iso_media)hv_xhci_attach_cdrom(b->usb,&b->disk);
     b->m.tick=tick;b->m.tick_opaque=b;b->m.log=1;
     pthread_mutex_lock(&log_lock);log_len=0;log_text[0]=0;pthread_mutex_unlock(&log_lock);
     message("[Experimental ARM64 UEFI / ACPI / RAM framebuffer board]\n");
     char ram_log[128];snprintf(ram_log,sizeof ram_log,"[Guest RAM: %u MiB; %s]\n",ram_mb,b->backing.file_backed?"disk-backed mapping (OS page cache)":"anonymous physical mapping");
     message(ram_log);
+    if(iso_media)message("[Boot media: USB DVD-ROM (read-only)]\n");
+    if(b->nvme)message("[System disk: PCIe NVMe]\n");
     active=b;state=1;
     pthread_t thread;
     pthread_attr_t attr;
