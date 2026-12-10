@@ -35,7 +35,7 @@ Windows 내부 Direct3D 명령을 Metal로 번역하는 가상 GPU는 아닙니�
 ## 가상 RAM과 디스크 기반 메모리
 
 - **Auto**: 시작 시 호스트의 가용 메모리를 확인합니다. 여유가 부족하면
-  게스트 RAM 전체를 임시 sparse 파일에 매핑합니다. OS의 파일 페이지 캐시가
+  게스트 RAM 전체를 임시 sparse 파일에 256 MiB 단위로 연속 매핑합니다. OS의 파일 페이지 캐시가
   자주 접근하는 페이지를 메모리에 보관하고, 필요에 따라 디스크로 내보낼 수 있습니다.
 - **Physical only**: 익명 메모리를 사용하며 시작 시 여유가 부족하면 오류를 표시합니다.
 - **Disk-backed**: 항상 파일 매핑을 사용합니다. VM 정지 시 매핑과 임시 파일을 해제합니다.
@@ -75,7 +75,12 @@ Build Henge Windows Lab IPA > Run workflow를 이용하세요.
 6. QEMU ArmVirt 호환 ARM64 EDK2 raw firmware (.fd/.bin/.rom)를 선택합니다.
    Windows ISO/VHDX/PE는 firmware가 아닙니다. 필요한 경우 EDK2 변수 템플릿을
    최초 실행 전에 선택합니다. 기존 저장 변수 파일은 유지됩니다.
-7. 실험적 Windows ARM64 ISO 또는 raw 설치 미디어를 읽기 전용으로 연결하고
+7. 앱의 **Download Windows 11 ARM64**를 누르고 Microsoft 공식 페이지에서
+   ARM64 및 원하는 언어를 선택하면 ISO 파일이 앱 내부에 저장되고 자동 연결됩니다.
+   웹 페이지에서 링크 생성이 안 되면 새로 발급받은 공식 Microsoft ISO 직접 URL을
+   입력할 수 있습니다. 다음 실행에서는 Attach downloaded Windows ISO를 선택할 수 있습니다.
+   ISO 파일을 이미 가지고 있다면 기존 파일 선택 기능으로 연결하세요.
+   실험적 Windows ARM64 ISO 또는 raw 설치 미디어를 읽기 전용으로 연결하고
    쓰기 가능한 sparse 시스템 디스크를 만들어 연결합니다.
 8. Boot firmware 버튼으로 시작합니다. UEFI 화면이 RAMFB를 설정하면 Metal 뷰에
    표시됩니다. 설치 미디어 인식이나 Windows 부팅 성공은 보장하지 않습니다.

@@ -108,7 +108,15 @@ static void test_ram(void){
     assert(r.file_backed&&r.fd>=0);((uint8_t*)r.data)[4096]=0x5a;
     uint8_t b=0;assert(pread(r.fd,&b,1,4096)==1&&b==0x5a);
     win_ram_close(&r);
+    /* Multiple fixed-size mappings must share a contiguous address space and
+       use the correct file offset at the chunk boundary. */
+    assert(win_ram_open(&r,384ull<<20,2ull<<30,WIN_RAM_FILE,"/tmp",error,sizeof error)==0);
+    uint8_t *data=r.data; data[(256ull<<20)-1]=0x37;data[256ull<<20]=0x91;
+    uint8_t pair[2]={0};assert(pread(r.fd,pair,2,(256ull<<20)-1)==2);
+    assert(pair[0]==0x37 && pair[1]==0x91);
+    win_ram_close(&r);
     assert(win_ram_open(&r,128ull<<20,2ull<<30,WIN_RAM_FILE,"/no/such/path",error,sizeof error)==-1);
+    assert(strstr(error,"errno")!=NULL);
 }
 int main(void){
     test_dma();test_flash();test_ram();

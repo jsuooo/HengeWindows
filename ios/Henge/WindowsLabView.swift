@@ -14,6 +14,7 @@ struct WindowsLabView: View {
     @State private var diskScoped = false
     @State private var importKind: ImportKind = .firmware
     @State private var picking = false
+    @State private var showWindowsDownload = false
     @AppStorage("henge.windows.ramMiB") private var ram = 4096
     @AppStorage("henge.windows.ramMode") private var ramMode = 0
     @State private var varsTemplate: URL?
@@ -80,6 +81,18 @@ struct WindowsLabView: View {
                         fileRow("Media disk (read-only)", detail: disk?.lastPathComponent ?? "Not attached",
                                 choose: { importKind = .disk; picking = true },
                                 clear: disk == nil ? nil : { releaseDisk() })
+                        Button { showWindowsDownload = true } label: {
+                            Label("Download Windows 11 ARM64", systemImage: "arrow.down.circle.fill")
+                        }
+                        if let saved = WindowsISODownload.savedISO(), disk != saved {
+                            Button("Attach downloaded Windows ISO") {
+                                releaseDisk()
+                                disk = saved
+                                error = nil
+                            }
+                        }
+                        Text("The installer ISO is not the UEFI firmware. Select ARM64 firmware and a system disk separately; Windows boot is still experimental.")
+                            .font(.caption).foregroundStyle(.secondary)
                         Divider()
                         LabeledContent("System disk", value: target?.lastPathComponent ?? "Not attached")
                         if target == nil {
@@ -189,6 +202,13 @@ struct WindowsLabView: View {
                 error = nil
             } catch {
                 self.error = error.localizedDescription
+            }
+        }
+        .sheet(isPresented: $showWindowsDownload) {
+            WindowsISODownload { url in
+                releaseDisk()
+                disk = url
+                error = nil
             }
         }
         .sheet(isPresented: $jit.showSetup) { JITSetupFlow() }

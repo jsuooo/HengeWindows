@@ -196,8 +196,15 @@ int henge_windows_start(const char *firmware,const char *disk,const char *target
         if(raw_disk_open(&b->disk,disk,1)){why="Cannot open the raw read-only disk (must be sector-aligned).";goto fail;}
         b->blk=hv_virtio_blk_create(&b->m,b->pcie,&b->disk,HV_VBLK_PLAIN);
         if(!b->blk){why="Could not create the virtio disk.";goto fail;}
-        unsigned char iso[5];
-        if(b->disk.size>=32774 && !hv_disk_read(&b->disk,32769,iso,sizeof iso) && !memcmp(iso,"CD001",5)){
+        unsigned char iso[5];int iso_media=0;
+        for(uint64_t sector=16;sector<32;sector++){
+            uint64_t offset=sector*2048+1;
+            if(b->disk.size<offset+sizeof iso || hv_disk_read(&b->disk,offset,iso,sizeof iso))break;
+            if(!memcmp(iso,"CD001",5)||!memcmp(iso,"BEA01",5)||!memcmp(iso,"NSR02",5)||!memcmp(iso,"NSR03",5)){
+                iso_media=1;break;
+            }
+        }
+        if(iso_media){
             if(b->disk.size%2048){why="ISO media must be aligned to 2048 bytes.";goto fail;}
             hv_virtio_blk_set_logical_block_size(b->blk,2048);
         }
