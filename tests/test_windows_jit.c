@@ -23,6 +23,9 @@ static void smp_test(void){
     uint32_t *code=aligned_alloc(16384,16384);
     uint64_t *ram=aligned_alloc(16384,16384);
     assert(code&&ram);memset(code,0,16384);memset(ram,0,16384);
+    // CPU0 executes the PSCI CPU_ON call in the JIT, then waits for shutdown.
+    const uint32_t primary[]={0x52800060,0x72b88000,0xd2800021,0xd2802002,0xd28acf03,0xf2a24683,0xd4000002,0x14000000};
+    memcpy(code,primary,sizeof primary);
     const uint32_t entry[]={0xd2880001,0xf9000020,0x52800100,0x72b08000,0xd4000002};
     // CPU1 writes its PSCI context to guest RAM at 0x4000, then powers off the VM.
     memcpy(code+64,entry,sizeof entry);
@@ -32,8 +35,8 @@ static void smp_test(void){
     hv_cpu_reset_index(&cpu,&machine,0);hv_cpu_reset_index(&secondary,&machine,1);
     cpu.mpidr=0x80000000;secondary.mpidr=0x80000001;secondary.off=1;
     pthread_t thread;assert(!pthread_create(&thread,NULL,secondary_run,NULL));
-    cpu.x[0]=0xc4000003;cpu.x[1]=1;cpu.x[2]=0x100;cpu.x[3]=0x12345678;
-    assert(!hv_exception_insn(&cpu,0xd4000002,0)&&cpu.x[0]==0);
+    assert(hv_run(&cpu)==HV_EXIT_HALT);
+    assert(cpu.x[0]==0&&cpu.halted==HV_HALT_SHUTDOWN);
     assert(!pthread_join(thread,NULL));assert(ram[0]==0x12345678);
     assert(secondary.halted==HV_HALT_SHUTDOWN);
     hv_machine_free(&machine);free(ram);free(code);
