@@ -139,13 +139,16 @@ enum PointerLock {
         wanted = on
         let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
         for window in windows {
-            guard let root = window.rootViewController else { continue }
-            let kind: AnyClass = type(of: root)
-            if patched.insert(ObjectIdentifier(kind)).inserted {
-                let answer: @convention(block) (UIViewController) -> Bool = { _ in wanted }
-                class_replaceMethod(kind, #selector(getter: UIViewController.prefersPointerLocked), imp_implementationWithBlock(answer), "B@:")
+            var controller = window.rootViewController
+            while let root = controller {
+                let kind: AnyClass = type(of: root)
+                if patched.insert(ObjectIdentifier(kind)).inserted {
+                    let answer: @convention(block) (UIViewController) -> Bool = { _ in wanted }
+                    class_replaceMethod(kind, #selector(getter: UIViewController.prefersPointerLocked), imp_implementationWithBlock(answer), "B@:")
+                }
+                root.setNeedsUpdateOfPrefersPointerLocked()
+                controller = root.presentedViewController
             }
-            root.setNeedsUpdateOfPrefersPointerLocked()
         }
     }
 

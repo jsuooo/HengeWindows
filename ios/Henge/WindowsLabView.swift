@@ -34,6 +34,7 @@ struct WindowsLabView: View {
     @State private var jitReady = JITBootstrap.ready
     @State private var starting = false
     @State private var startCancelled = false
+    @State private var fullScreen = false
 
     private enum ImportKind { case firmware, disk, vars }
     private var bundledFirmware: URL? { Bundle.main.url(forResource: secureBoot ? "edk2-secure-code" : "edk2-aarch64-code", withExtension: "fd") }
@@ -180,11 +181,19 @@ struct WindowsLabView: View {
                     if !busy && jitReady { Button("Run hardware diagnostic") { start(diagnostic: true) } }
                     if busy {
                         VStack(alignment: .leading, spacing: 8) {
-                            Label(directx11 ? "DirectX 11 / firmware display" : "Metal firmware display", systemImage: "display").font(.headline)
-                            WindowsMetalDisplay(preferredFramesPerSecond: displayHz)
-                                .aspectRatio(16.0 / 9.0, contentMode: .fit)
-                                .clipShape(RoundedRectangle(cornerRadius: 12))
-                            Text("Tap to click, two-finger tap for right click, drag to move the mouse. Tap the screen to focus a physical keyboard.")
+                            HStack {
+                                Label(directx11 ? "DirectX 11 / firmware display" : "Metal firmware display", systemImage: "display").font(.headline)
+                                Spacer()
+                                Button { fullScreen = true } label: {
+                                    Label("Full screen", systemImage: "arrow.up.left.and.arrow.down.right")
+                                }
+                            }
+                            if !fullScreen {
+                                WindowsMetalDisplay(preferredFramesPerSecond: displayHz)
+                                    .aspectRatio(16.0 / 9.0, contentMode: .fit)
+                                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                            }
+                            Text("Tap the screen to capture your Bluetooth keyboard and mouse. Ctrl+Alt+Esc releases input. Touch: tap to click, two-finger tap for right click, drag to move.")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }
@@ -263,6 +272,24 @@ struct WindowsLabView: View {
             }
         }
         .sheet(isPresented: $jit.showSetup) { JITSetupFlow() }
+        .fullScreenCover(isPresented: $fullScreen) {
+            ZStack(alignment: .topTrailing) {
+                Color.black.ignoresSafeArea()
+                WindowsMetalDisplay(preferredFramesPerSecond: displayHz, capturePointer: true)
+                    .ignoresSafeArea()
+                Button { fullScreen = false } label: {
+                    Label("Exit full screen", systemImage: "arrow.down.right.and.arrow.up.left")
+                        .padding(12).background(.regularMaterial, in: Capsule())
+                }
+                .padding()
+            }
+            .statusBarHidden()
+            .persistentSystemOverlays(.hidden)
+            .interactiveDismissDisabled()
+        }
+        .onChange(of: busy) { running in
+            if !running { fullScreen = false }
+        }
         .task(id: scenePhase) {
             guard scenePhase == .active else {
                 if scenePhase == .background { startCancelled = true; henge_windows_stop() }

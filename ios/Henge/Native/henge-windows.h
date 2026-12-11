@@ -12,6 +12,7 @@ int henge_windows_configure_graphics(int enabled,const char *frameworks);
 void henge_windows_stop(void);
 void henge_windows_key(uint8_t usage,int down);
 void henge_windows_mouse(int dx,int dy,unsigned buttons);
+void henge_windows_mouse_wheel(int wheel,unsigned buttons);
 /* Query/copy a frame into caller-owned reusable storage. A mode change between
  * calls returns 0; query again rather than drawing bytes with the wrong format.
  * These calls never expose guest memory beyond the board's lifetime. */

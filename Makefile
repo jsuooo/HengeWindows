@@ -316,6 +316,12 @@ test-windows-storage: $(B)/test_windows_storage
 	$(B)/test_windows_storage
 .PHONY: test-windows-storage
 
+$(B)/test_windows_input: tests/test_windows_input.c devices/xhci.c devices/xhci.h devices/usb_cdrom.c devices/usb_cdrom.h | $(B)
+	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -O2 -Icore -Ihost -Idevices $< devices/usb_cdrom.c -pthread -o $@
+test-windows-input: $(B)/test_windows_input
+	$(B)/test_windows_input
+.PHONY: test-windows-input
+
 $(B)/test_windows_framebuffer: tests/test_windows_framebuffer.c windows/framebuffer.c windows/framebuffer.h windows/fw_cfg.h | $(B)
 	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -O2 -Iwindows $(filter %.c,$^) -o $@
 test-windows-framebuffer: $(B)/test_windows_framebuffer

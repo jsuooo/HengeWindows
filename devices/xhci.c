@@ -138,12 +138,12 @@ static const struct HvXhciDev devs[HV_XHCI_DEVICES] = {
     {tp_strings, tp_device_desc, tp_config_desc, tp_report_desc, sizeof tp_report_desc},
 };
 
-/* Standard three-byte boot-mouse report; no Apple-specific driver needed. */
+/* Standard HID mouse with a signed vertical wheel; boot protocol stays 3 bytes. */
 static const uint8_t mouse_report_desc[] = {
     0x05,1,0x09,2,0xa1,1,0x09,1,0xa1,0,0x05,9,0x19,1,0x29,3,
     0x15,0,0x25,1,0x95,3,0x75,1,0x81,2,0x95,1,0x75,5,0x81,1,
     0x05,1,0x09,0x30,0x09,0x31,0x15,0x81,0x25,0x7f,0x75,8,
-    0x95,2,0x81,6,0xc0,0xc0
+    0x95,2,0x81,6,0x09,0x38,0x95,1,0x81,6,0xc0,0xc0
 };
 static const uint8_t mouse_device_desc[] = {18,1,0,2,0,0,0,64,0xf4,0x1a,0x01,0x00,0,1,1,2,3,1};
 static const uint8_t mouse_config_desc[] = {
@@ -399,7 +399,7 @@ static int control(HvXhci *x, int slot, const uint8_t setup[8], uint8_t *out, in
     } else if(d==&cd_dev && (type&0x60)==0x20){return -1;
     } else if (type == 0xa1 && req == 1) { /* GET_REPORT: wValue is (type << 8) | report ID */
         if (x->slots[slot].dev == 0) src = x->state, len = 8;
-        else if(x->generic_mouse){tmp[0]=x->mouse_buttons;tmp[1]=tmp[2]=0;src=tmp;len=3;}
+        else if(x->generic_mouse){tmp[0]=x->mouse_buttons;tmp[1]=tmp[2]=tmp[3]=0;src=tmp;len=x->mouse_protocol?4:3;}
         else {
             int rtype = value >> 8, rid = value & 0xff;
             if (rtype == 3) { /* feature: the sensor-configuration registers */
@@ -432,8 +432,15 @@ static int control(HvXhci *x, int slot, const uint8_t setup[8], uint8_t *out, in
             }
         }
     } else if (type == 0xa1 && (req == 2 || req == 3)) { /* GET_IDLE, GET_PROTOCOL */
-        tmp[0] = req == 3 ? 1 : 0;
+        tmp[0] = req == 3 ? (x->generic_mouse && x->slots[slot].dev == 1 ? x->mouse_protocol : 1) : 0;
         src = tmp, len = 1;
+    } else if (x->generic_mouse && x->slots[slot].dev == 1 && type == 0x21 && req == 11) {
+        if(value>1)return -1;
+        pthread_mutex_lock(&x->mu);
+        x->mouse_protocol=(uint8_t)value;
+        x->tp_rhead=x->tp_rtail; /* discard reports encoded in the old protocol */
+        pthread_mutex_unlock(&x->mu);
+        return 0;
     } else if ((type & 0x60) == 0x20 || (type == 0x00 && (req == 1 || req == 3)) || (type == 0x01 && req == 11) ||
                (type == 0x02 && (req == 1 || req == 3)) ||
                ((type & 0x60) == 0x40 && x->slots[slot].dev == 1)) {
@@ -815,6 +822,7 @@ static void reset(HvXhci *x) {
     memset(x->tp_fingers, 0, sizeof x->tp_fingers);
     x->tp_button = 0;
     x->mouse_buttons = 0;
+    x->mouse_protocol = 1;
     x->tp_ts = 0;
     x->tp_rhead = x->tp_rtail = 0;
     x->tp_mt = 0;
@@ -1015,7 +1023,9 @@ void hv_xhci_key(HvXhci *x, uint8_t usage, int down) {
             s[7] = 0;
         }
     }
-    if (x->rtail - x->rhead < HV_XHCI_REPORTS) memcpy(x->reports[x->rtail++ % HV_XHCI_REPORTS], s, 8);
+    /* Keep the newest complete state, including releases, if the guest stalls. */
+    if (x->rtail - x->rhead >= HV_XHCI_REPORTS) x->rhead++;
+    memcpy(x->reports[x->rtail++ % HV_XHCI_REPORTS], s, 8);
     pthread_mutex_unlock(&x->mu);
     hv_machine_wake(x->m);
 }
@@ -1205,17 +1215,22 @@ HvXhci *hv_xhci_create(HvMachine *m, HvPcie *bus) {
 }
 
 void hv_xhci_mouse(HvXhci *x,int dx,int dy,unsigned buttons){
+    hv_xhci_mouse_wheel(x,dx,dy,0,buttons);
+}
+void hv_xhci_mouse_wheel(HvXhci *x,int dx,int dy,int wheel,unsigned buttons){
     if(!x||!x->generic_mouse)return;
     pthread_mutex_lock(&x->mu);
     x->mouse_buttons=buttons&7;
     do{
         int sx=dx>127?127:dx<-127?-127:dx;
         int sy=dy>127?127:dy<-127?-127:dy;
+        int sw=wheel>127?127:wheel<-127?-127:wheel;
         if(x->tp_rtail-x->tp_rhead>=HV_TP_REPORTS)x->tp_rhead++;
         unsigned i=x->tp_rtail++%HV_TP_REPORTS;
         x->tp_reports[i][0]=x->mouse_buttons;x->tp_reports[i][1]=(uint8_t)sx;x->tp_reports[i][2]=(uint8_t)sy;
-        x->tp_rlen[i]=3;dx-=sx;dy-=sy;
-    }while(dx||dy);
+        x->tp_reports[i][3]=(uint8_t)sw;
+        x->tp_rlen[i]=x->mouse_protocol?4:3;dx-=sx;dy-=sy;wheel-=sw;
+    }while(dx||dy||wheel);
     pthread_mutex_unlock(&x->mu);hv_machine_wake(x->m);
 }
 

@@ -25,6 +25,7 @@ on:
       - "tl/Makefile"
       - "ios/project.yml"
       - "ios/Henge/Windows*.swift"
+      - "ios/Henge/Hardware.swift"
       - "ios/scripts/package_ipa.sh"
       - "ios/scripts/fetch_windows_firmware.sh"
       - "ios/scripts/build_windows_tpm.sh"
@@ -72,9 +73,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Validate Windows board, storage, RAM writeback and framebuffer copies
-        run: make test-windows-platform test-windows-boot test-windows-memory test-windows-storage test-windows-tis test-windows-framebuffer test-windows-gpu
+        run: make test-windows-platform test-windows-boot test-windows-memory test-windows-storage test-windows-input test-windows-tis test-windows-framebuffer test-windows-gpu
       - name: Validate portable Windows tests with Clang
-        run: make HOST_CC=clang B=build/clang test-windows-platform test-windows-boot test-windows-memory test-windows-storage test-windows-tis test-windows-framebuffer test-windows-gpu
+        run: make HOST_CC=clang B=build/clang test-windows-platform test-windows-boot test-windows-memory test-windows-storage test-windows-input test-windows-tis test-windows-framebuffer test-windows-gpu
       - name: Check DirectX renderer C API
         run: |
           for COMPILER in gcc clang; do
@@ -196,7 +197,7 @@ jobs:
 
       - name: Validate the Windows platform and ARM64 JIT diagnostic
         working-directory: Henge
-        run: make test-windows-platform test-windows-boot test-windows-memory test-windows-storage test-windows-tis test-windows-framebuffer test-windows-gpu test-windows-jit
+        run: make test-windows-platform test-windows-boot test-windows-memory test-windows-storage test-windows-input test-windows-tis test-windows-framebuffer test-windows-gpu test-windows-jit
 
       - name: Build the iOS TPM 2.0 engine
         working-directory: Henge

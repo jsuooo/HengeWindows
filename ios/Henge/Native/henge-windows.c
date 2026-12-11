@@ -421,6 +421,14 @@ void henge_windows_memory_pressure(void){
     if(active && active->backing.file_backed)atomic_store(&active->memory_pressure,1);
     pthread_mutex_unlock(&lock);
 }
+void henge_windows_mouse_wheel(int wheel,unsigned buttons){
+    if(state!=1)return;
+    if(wheel>127)wheel=127;
+    if(wheel< -127)wheel=-127;
+    pthread_mutex_lock(&lock);
+    if(active&&state==1)hv_xhci_mouse_wheel(active->usb,0,0,wheel,buttons);
+    pthread_mutex_unlock(&lock);
+}
 static WinRamfb frame_locked(Board *b){
     hv_dev_lock(&b->m);
     WinRamfb f=b->fw.frame;

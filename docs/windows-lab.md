@@ -164,6 +164,23 @@ ISO는 USB xHCI의 읽기 전용 DVD-ROM (SCSI BOT, 2048바이트 섹터)으로,
 NVMe 및 USB MSC의 기본 명령과 DMA는 테스트했으나 Windows 드라이버의 실제 호환성은 미검증입니다.
 32/64/128 GiB 시스템 디스크는 sparse raw 파일이며 기존 파일은 덮어쓰지 않습니다.
 설치 종료 및 재부팅 시 ISO를 Clear하고 Boot system disk로 같은 파일을 다시 부팅합니다.
+## 전체화면과 블루투스 입력
+
+1. iPad의 설정 → Bluetooth에서 키보드와 마우스를 먼저 연결합니다. 실행 도중 연결하거나 해제해도 감지합니다.
+2. Windows 실행 중 화면 옆의 **Full screen**을 누르면 설정과 콘솔을 숨기고 화면 비율을 유지한 전체화면으로 표시합니다.
+   오른쪽 위 **Exit full screen**으로 돌아옵니다. 화면 전환은 Windows를 다시 시작하지 않습니다.
+3. Windows 화면을 터치하면 키보드와 마우스 입력을 받습니다. 일반 키, Ctrl/Alt/Shift/Windows 키,
+   마우스 상대 이동, 좌우/가운데 버튼과 세로 휠을 가상 USB HID 장치로 전달합니다.
+   게스트 Windows에서 키보드 언어와 한/영 전환 키를 설정하세요.
+4. **Ctrl+Alt+Esc**로 입력 캡처를 해제합니다. 화면을 다시 터치하면 입력을 받습니다.
+   앱이 비활성화되거나 장치 연결이 끊기거나 화면이 전환되면 눌린 키와 버튼을 해제합니다.
+5. 터치는 한 손가락 탭=왼쪽 클릭, 두 손가락 탭=오른쪽 클릭, 드래그=포인터 이동입니다.
+
+전체화면에서는 iPadOS의 포인터 잠금을 요청합니다. iPad 창 모드에서 시스템 포인터가 별도로 보이면
+iPadOS의 창 메뉴에서도 Henge를 전체화면으로 전환하세요. iPadOS가 예약한 시스템 단축키는 운영체제가 처리할 수 있습니다.
+USB 마우스는 UEFI의 3바이트 boot protocol과 Windows의 4바이트 wheel report protocol을 구분합니다.
+이 수정은 별도 게스트 마우스 드라이버를 요구하지 않습니다. 실제 iPad의 Bluetooth 입력과 화면 전환은 실기 검증이 필요합니다.
+
 ## TPM 2.0, Secure Boot, 다중 vCPU
 
 기본값은 4 vCPU, 4 GiB 이상 RAM, TPM 2.0 활성화, Secure Boot 활성화입니다.
@@ -181,7 +198,7 @@ Windows 설치 성공, Windows가 보는 TPM/Secure Boot 상태, measured boot �
 
 Linux x86_64:
 ```sh
-make test-windows-platform test-windows-boot test-windows-storage test-windows-tis test-windows-framebuffer test-windows-gpu
+make test-windows-platform test-windows-boot test-windows-memory test-windows-storage test-windows-input test-windows-tis test-windows-framebuffer test-windows-gpu
 gcc -std=gnu11 -Wall -Wextra -Werror -Icore -Ihost -Idevices -Iwindows -fsyntax-only \
   tests/test_windows_jit.c ios/Henge/Native/henge-windows.c
 ```
@@ -195,6 +212,8 @@ GPU 테스트는 실제 VirtIO/PCI 장치 코드에 테스트용 렌더러를 �
 다른 스레드의 비동기 fence, GPU/CPU scanout, GDI용 3D 리소스, 커서, reset 및 해제를 검사합니다.
 이 프로토콜 테스트는 iPad GPU의 실제 셰이더 실행을 대신하지 않습니다. 실제 실행은 게스트의 `Verify-DirectX.exe`로 별도 확인해야 합니다.
 스토리지 테스트는 USB DVD-ROM의 SCSI READ/INQUIRY/상태와 NVMe 큐 생성, 읽기/쓰기/flush, 경계와 phase wrap을 검사합니다.
+입력 테스트는 실제 xHCI HID 제어 요청, 마우스 휠/버튼/이동 분할, boot/report protocol 전환,
+대기열 포화 시 마지막 버튼 해제 보존 및 키보드 조합키와 해제를 검사합니다.
 ARM64 macOS에서 `make test-windows-uefi`는 실제 번들 UEFI의 GOP 초기화와 공유 버퍼용 캡처,
 캡처 사이의 화면 모드 변경 거부를 검사합니다.
 CI는 같은 테스트를 디스크 기반 RAM 모드로도 실행해 Darwin의 저장 공간 예약과 작업 스레드 정지를 확인하도록 구성했습니다.

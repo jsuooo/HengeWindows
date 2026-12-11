@@ -76,6 +76,7 @@ typedef struct HvXhci {
     } tp_fingers[HV_TP_FINGERS];
     int generic_mouse; /* Windows board: standard HID mouse instead of Apple trackpad */
     uint8_t mouse_buttons;
+    uint8_t mouse_protocol; /* 0 boot (3 bytes), 1 report (wheel, 4 bytes) */
     int tp_button;     /* the pad's full press (report byte 1, bit 0) */
     uint32_t tp_ts;    /* the report timestamp, one per report */
     uint8_t tp_reports[HV_TP_REPORTS][HV_TP_REPORT_LEN];
@@ -95,6 +96,7 @@ HvXhci *hv_xhci_create(HvMachine *m, HvPcie *bus);
 void hv_xhci_attach_cdrom(HvXhci *x, HvDisk *disk);
 void hv_xhci_key(HvXhci *x, uint8_t usage, int down);
 void hv_xhci_mouse(HvXhci *x,int dx,int dy,unsigned buttons);
+void hv_xhci_mouse_wheel(HvXhci *x,int dx,int dy,int wheel,unsigned buttons);
 /* The same, by Linux input key code (what the host UI produces). */
 void hv_xhci_key_linux(HvXhci *x, uint16_t code, int down);
 /* Any thread: a Magic Trackpad 2 touch. phase: 0 down, 1 move, 2 up. id: a
