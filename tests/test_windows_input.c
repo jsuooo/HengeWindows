@@ -23,6 +23,22 @@ static int request(HvXhci *x, uint8_t type, uint8_t req, uint16_t value, uint8_t
     return control(x, 1, setup, out, 128);
 }
 
+static void port_speeds(HvXhci *x) {
+    /* PORTSC speed IDs are xHCI IDs, not EFI_USB_SPEED_* values.
+     * ID 2 is low speed: it cannot enumerate our 64-byte EP0/512-byte bulk DVD. */
+    hv_xhci_attach_cdrom(x, (HvDisk *)1);
+    for (int stage = 0; stage < 3; stage++) {
+        assert(((bar_read(&x->pci, 0, PORTREGS, 4) >> 10) & 15) == 1);
+        assert(((bar_read(&x->pci, 0, PORTREGS + 16, 4) >> 10) & 15) == 3);
+        assert(((bar_read(&x->pci, 0, PORTREGS + 32, 4) >> 10) & 15) == 3);
+        if (stage == 0) reset(x);
+        else if (stage == 1) port_connect(x);
+    }
+    port_write(x, 1, PORT_PP | PORT_PR);
+    assert((x->portsc[1] & PORT_PED) != 0);
+    assert(((x->portsc[1] >> 10) & 15) == 3);
+}
+
 static void mouse(HvXhci *x) {
     uint8_t out[128];
     x->generic_mouse = 1;
@@ -91,6 +107,7 @@ static void keyboard(HvXhci *x) {
 int main(void) {
     HvXhci *x = hv_xhci_create(NULL, NULL);
     assert(x);
+    port_speeds(x);
     mouse(x);
     keyboard(x);
     pthread_mutex_destroy(&x->mu);
@@ -98,3 +115,4 @@ int main(void) {
     puts("PASS: Windows HID wheel/buttons/motion, boot/report protocol, queue overflow release and keyboard chords");
     return 0;
 }
+

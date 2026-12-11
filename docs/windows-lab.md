@@ -181,6 +181,15 @@ iPadOS의 창 메뉴에서도 Henge를 전체화면으로 전환하세요. iPadO
 USB 마우스는 UEFI의 3바이트 boot protocol과 Windows의 4바이트 wheel report protocol을 구분합니다.
 이 수정은 별도 게스트 마우스 드라이버를 요구하지 않습니다. 실제 iPad의 Bluetooth 입력과 화면 전환은 실기 검증이 필요합니다.
 
+### 입력이 반응하지 않을 때
+
+- **Capture input**을 누른 뒤 상태가 **Captured**인지 확인합니다. 화면을 외장 마우스로 클릭해도 입력 포커스를 요청합니다.
+- **Keys / Mouse** 숫자는 앱이 전달한 입력 이벤트 횟수입니다. 숫자가 늘어도 UEFI/Windows가 해당 입력을 처리했다는 뜻은 아닙니다.
+- 숫자가 늘지 않으면 호스트의 연결/입력 캡처 경로를 확인합니다. 숫자는 늘지만 메뉴가 반응하지 않으면 가상 USB의 장치 열거/게스트 드라이버를 확인해야 합니다.
+- UIKit 키보드 입력은 GameController 키보드가 감지되어도 허용하며, 같은 키의 중복 이벤트는 눌림 상태로 걸러냅니다.
+- USB 마우스와 설치 DVD-ROM의 PORTSC high-speed ID는 xHCI 규격의 **3**을 사용합니다. 종전 값 2는 UEFI에서 low-speed로 해석되어 실제 디스크/HID descriptor와 충돌했습니다.
+- 직렬 콘솔에 메뉴가 출력되는데 Metal 화면에 이전 로고가 남는 경우, 화면 출력 문제도 별도로 확인해야 합니다. 이 변경은 Windows 설치 성공이나 UEFI 마우스 메뉴 지원을 보장하지 않습니다.
+
 ## TPM 2.0, Secure Boot, 다중 vCPU
 
 기본값은 4 vCPU, 4 GiB 이상 RAM, TPM 2.0 활성화, Secure Boot 활성화입니다.
@@ -246,3 +255,4 @@ CI는 같은 테스트를 디스크 기반 RAM 모드로도 실행해 Darwin의 
 수정 코드는 원본과 동일한 GPL-2.0-or-later로 배포합니다.
 
 번들에는 libtpms, OpenSSL 및 Debian EDK2의 라이선스 고지가 포함됩니다. OpenSSL 3의 Apache-2.0 라이선스와 결합한 앱 배포는 GPL-3.0 호환 조건을 따릅니다.
+

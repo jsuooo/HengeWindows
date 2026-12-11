@@ -43,7 +43,7 @@ enum { CC_SUCCESS = 1, CC_TRB_ERROR = 5, CC_STALL = 6, CC_SLOTS_FULL = 9, CC_SLO
 #define PORT_CEC (1u << 23)
 #define PORT_CHANGES (PORT_CSC | PORT_PEC | PORT_WRC | PORT_OCC | PORT_PRC | PORT_PLC | PORT_CEC)
 #define SPEED_FULL 1
-#define SPEED_HIGH 2
+#define SPEED_HIGH 3 /* xHCI PORTSC: 2 is low speed, 3 is high speed. */
 
 /* ---- the devices' descriptors ---- */
 
@@ -1235,3 +1235,4 @@ void hv_xhci_mouse_wheel(HvXhci *x,int dx,int dy,int wheel,unsigned buttons){
 }
 
 void hv_xhci_attach_cdrom(HvXhci*x,HvDisk*d){if(!x||!d)return;x->cdrom.disk=d;hv_cdrom_reset(&x->cdrom);x->ports=3;x->portsc[2]=PORT_PP|PORT_CCS|PORT_CSC|((uint32_t)SPEED_HIGH<<PORT_SPEED_SHIFT)|(7u<<PORT_PLS_SHIFT);}
+

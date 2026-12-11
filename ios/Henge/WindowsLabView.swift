@@ -35,6 +35,7 @@ struct WindowsLabView: View {
     @State private var starting = false
     @State private var startCancelled = false
     @State private var fullScreen = false
+    @State private var inputStatus = "Input display not attached"
 
     private enum ImportKind { case firmware, disk, vars }
     private var bundledFirmware: URL? { Bundle.main.url(forResource: secureBoot ? "edk2-secure-code" : "edk2-aarch64-code", withExtension: "fd") }
@@ -193,6 +194,8 @@ struct WindowsLabView: View {
                                     .aspectRatio(16.0 / 9.0, contentMode: .fit)
                                     .clipShape(RoundedRectangle(cornerRadius: 12))
                             }
+                            Button("Capture input") { WindowsMetalDisplay.InputView.captureInput() }
+                            Text(inputStatus).font(.caption).foregroundStyle(.secondary)
                             Text("Tap the screen to capture your Bluetooth keyboard and mouse. Ctrl+Alt+Esc releases input. Touch: tap to click, two-finger tap for right click, drag to move.")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
@@ -277,9 +280,16 @@ struct WindowsLabView: View {
                 Color.black.ignoresSafeArea()
                 WindowsMetalDisplay(preferredFramesPerSecond: displayHz, capturePointer: true)
                     .ignoresSafeArea()
-                Button { fullScreen = false } label: {
-                    Label("Exit full screen", systemImage: "arrow.down.right.and.arrow.up.left")
+                VStack(alignment: .trailing, spacing: 8) {
+                    Text(inputStatus)
+                        .font(.caption).foregroundStyle(.white)
+                        .padding(8).background(.black.opacity(0.7), in: RoundedRectangle(cornerRadius: 8))
+                    Button("Capture input") { WindowsMetalDisplay.InputView.captureInput() }
                         .padding(12).background(.regularMaterial, in: Capsule())
+                    Button { fullScreen = false } label: {
+                        Label("Exit full screen", systemImage: "arrow.down.right.and.arrow.up.left")
+                            .padding(12).background(.regularMaterial, in: Capsule())
+                    }
                 }
                 .padding()
             }
@@ -464,6 +474,7 @@ struct WindowsLabView: View {
         else { error = "The UART accepted only \(n) of \(data.count) bytes; wait for firmware to read them." }
     }
     private func refresh() {
+        inputStatus = WindowsMetalDisplay.InputView.inputStatus
         state = henge_windows_state()
         var buffer = [CChar](repeating: 0, count: 65536)
         _ = buffer.withUnsafeMutableBufferPointer { buf in
@@ -473,3 +484,4 @@ struct WindowsLabView: View {
         if next != serial { serial = next }
     }
 }
+
