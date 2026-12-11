@@ -2,10 +2,19 @@
  * Run inside Windows: proves a VirtIO adapter executes a D3D11 shader and
  * returns the correct pixels. It refuses WARP and other adapters by default. */
 #define COBJMACROS
+#ifdef _MSC_VER
+/* The Windows SDK uses anonymous structs/unions in its C Direct3D headers.
+ * Keep /W4 /WX for this tool and suppress C4201 only inside SDK headers. */
+#pragma warning(push)
+#pragma warning(disable: 4201)
+#endif
 #include <windows.h>
 #include <dxgi.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

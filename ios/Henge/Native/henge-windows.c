@@ -31,7 +31,9 @@
 #include <errno.h>
 #ifdef __APPLE__
 #include <sys/qos.h>
+#ifndef HENGE_WINDOWS_HOST_TEST
 #include <CoreFoundation/CoreFoundation.h>
+#endif
 #endif
 
 extern HengeDualMapping *henge_ios_jit_get_mapping(void);
@@ -457,7 +459,7 @@ void *henge_windows_copy_metal_texture(const WinRamfb *expected){
     if(pthread_mutex_trylock(&lock))return NULL;
     if(active&&state==1&&pthread_mutex_trylock(&active->m.dev_mu)==0){
         texture=hv_virtio_gpu_metal_texture(active->gpu,expected);
-#ifdef __APPLE__
+#if defined(__APPLE__) && !defined(HENGE_WINDOWS_HOST_TEST)
         if(texture)CFRetain(texture);
 #else
         texture=NULL;
