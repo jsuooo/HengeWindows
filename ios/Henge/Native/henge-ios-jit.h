@@ -84,6 +84,9 @@ HengeDualMapping henge_ios_jit_allocate(size_t bytes);
  * will ask for (tb-size).
  */
 HENGE_EXPORT bool henge_ios_jit_prewarm(size_t bytes);
+/* Release unclaimed macOS allocator reservations before a Windows board maps
+ * guest RAM. Live RX/RW JIT mappings and ranges owned by a runtime are retained. */
+HENGE_EXPORT size_t henge_ios_jit_release_unused_address_space(void);
 /* The high address blocks held for a Mac app's large reservations (Chromium's allocators), handed out once into
    base[3]/bytes[3]: how many, 0 if none. */
 int henge_ios_take_high_room(void **base, size_t *bytes);

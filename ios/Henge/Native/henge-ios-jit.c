@@ -7,6 +7,7 @@
  */
 
 #include "henge-ios-jit.h"
+#include "henge-address-reservations.h"
 
 #ifdef __APPLE__
 #include <TargetConditionals.h>
@@ -528,32 +529,41 @@ static const struct { uint64_t at, bytes; } g_high_parts[3] = {
     {0x7000000000ull, 40ull << 30}, {0x7C00000000ull, 16ull << 30},
     {0x7B00000000ull, 4ull << 30}, /* 4 GB-aligned slots for V8's smaller aligned reservations (its TrustedRange) */
 };
-static vm_address_t g_high_hold[3];
+static HengeAddressReservation g_high_hold[3];
 static bool g_high_hold_given;
 
 static void henge_ios_hold_high(void)
 {
     for (int i = 0; i < 3; i++) {
-        if (g_high_hold[i]) continue;
+        if (g_high_hold[i].at) continue;
         vm_address_t a = (vm_address_t)g_high_parts[i].at;
         kern_return_t kr = vm_allocate(mach_task_self(), &a, (vm_size_t)g_high_parts[i].bytes, VM_FLAGS_FIXED);
         if (kr == KERN_SUCCESS) {
             vm_protect(mach_task_self(), a, (vm_size_t)g_high_parts[i].bytes, FALSE, VM_PROT_NONE);
-            g_high_hold[i] = a;
+            g_high_hold[i] = (HengeAddressReservation){a, (size_t)g_high_parts[i].bytes};
         }
         HENGE_LOG("high hold for a Mac app's allocators at %#llx (%llu GB): %s", (unsigned long long)g_high_parts[i].at,
                   (unsigned long long)(g_high_parts[i].bytes >> 30), mach_error_string(kr));
     }
 }
 
-static void henge_ios_release_high_hold(void)
+static int release_high_reservation(void *cookie, uintptr_t at, size_t bytes)
 {
-    if (g_high_hold_given) return;
-    for (int i = 0; i < 3; i++)
-        if (g_high_hold[i]) {
-            vm_deallocate(mach_task_self(), g_high_hold[i], (vm_size_t)g_high_parts[i].bytes);
-            g_high_hold[i] = 0;
-        }
+    (void)cookie;
+    kern_return_t kr = vm_deallocate(mach_task_self(), (vm_address_t)at, (vm_size_t)bytes);
+    if (kr != KERN_SUCCESS)
+        HENGE_LOG("unused address reservation at %#llx could not be released: %s",
+                  (unsigned long long)at, mach_error_string(kr));
+    return kr == KERN_SUCCESS ? 0 : -1;
+}
+
+HENGE_EXPORT size_t henge_ios_jit_release_unused_address_space(void)
+{
+    size_t released = henge_release_address_reservations(g_high_hold, 3,
+        g_high_hold_given, release_high_reservation, NULL);
+    if (released)
+        HENGE_LOG("released %zu MiB of unused macOS address reservations; JIT mappings retained", released >> 20);
+    return released;
 }
 
 /* The held blocks, once, for the translation layer to place large reservations in (they stay held: those are mapped
@@ -563,8 +573,8 @@ HENGE_EXPORT int henge_ios_take_high_room(void **base, size_t *bytes)
     if (g_high_hold_given) return 0;
     int n = 0;
     for (int i = 0; i < 3; i++)
-        if (g_high_hold[i]) {
-            base[n] = (void *)g_high_hold[i];
+        if (g_high_hold[i].at) {
+            base[n] = (void *)g_high_hold[i].at;
             bytes[n] = (size_t)g_high_parts[i].bytes;
             n++;
         }
@@ -633,7 +643,7 @@ HENGE_EXPORT bool henge_ios_jit_reserve_bottom(size_t end)
 
 HengeDualMapping henge_ios_jit_allocate(size_t bytes)
 {
-    henge_ios_release_high_hold(); /* QEMU is starting: the room is the Mac's */
+    henge_ios_jit_release_unused_address_space(); /* QEMU is starting: the room is the Mac's */
     /*
      * Hand back the prewarmed region when it is big enough. QEMU asks for
      * exactly tb-size, which is what prewarm was given, so this is the normal
@@ -771,7 +781,7 @@ static HengeDualMapping henge_ios_jit_allocate_real(size_t bytes)
                           mach_task_self(), (vm_address_t)rx, /*copy=*/FALSE, &cur_prot, &max_prot, VM_INHERIT_NONE);
         }
     }
-    if (kr != KERN_SUCCESS && g_high_hold[0]) {
+    if (kr != KERN_SUCCESS && g_high_hold[0].at) {
         rw = (vm_address_t)HENGE_JIT_VIEW_AT; /* in the room's unheld middle, where Oilpan's lower half goes unused */
         kr = vm_remap(mach_task_self(), &rw, (vm_size_t)bytes, 0, VM_FLAGS_FIXED, mach_task_self(), (vm_address_t)rx, FALSE,
                       &cur_prot, &max_prot, VM_INHERIT_NONE);
@@ -999,6 +1009,7 @@ HengeDualMapping henge_ios_jit_allocate(size_t bytes)
     return henge_ios_jit_allocate_real(bytes);
 }
 int henge_ios_take_high_room(void **base, size_t *bytes) { (void)base, (void)bytes; return 0; }
+size_t henge_ios_jit_release_unused_address_space(void) { return 0; }
 bool henge_ios_jit_prewarm(size_t bytes) { (void)bytes; return false; }
 bool henge_ios_jit_prewarm_self(size_t bytes) { (void)bytes; return false; }
 bool henge_ios_jit_reserve_bottom(size_t end) { (void)end; return true; }

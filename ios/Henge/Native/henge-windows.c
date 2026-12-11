@@ -245,6 +245,11 @@ int henge_windows_start(const char *firmware,const char *disk,const char *target
 #ifndef HENGE_WINDOWS_HOST_TEST
     HengeDualMapping *jit=henge_ios_jit_get_mapping();
     if(!jit || !jit->rw_addr || !jit->rx_addr){why="Turn on JIT using Henge's debugger setup first.";goto fail;}
+    /* Windows takes the existing JIT mapping directly instead of going through
+     * henge_ios_jit_allocate(), which normally releases these macOS-only holds.
+     * Keeping them can occupy 60 of the 64 GiB high address window and make
+     * even file-backed guest RAM fail with ENOMEM. */
+    henge_ios_jit_release_unused_address_space();
 #endif
     char ram_error[512];
     if(ram_mb<128 || ram_mb>16384 || ram_mb%128){why="Choose 128–16384 MiB RAM, in multiples of 128.";goto fail;}

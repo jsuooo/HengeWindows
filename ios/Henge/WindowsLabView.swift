@@ -98,6 +98,11 @@ struct WindowsLabView: View {
                         }
                         Text("Auto uses storage when guest RAM exceeds available iPad memory. Disk-backed RAM reserves the selected capacity plus 1 GiB free space and writes modified pages in the background. Hot pages stay cached. Changes apply on next boot.")
                             .font(.caption).foregroundStyle(.secondary)
+                        LabeledContent("Extended address space", value: Entitlements.extendedAddressing ? "Enabled" : "Not in app signature")
+                        if !Entitlements.extendedAddressing {
+                            Text("Disk-backed RAM still needs virtual address space. If a large RAM setting fails with errno 12, try 2048 MiB first. Larger mappings may require signing that preserves Extended Virtual Addressing.")
+                                .font(.caption).foregroundStyle(.orange)
+                        }
                         Toggle("DirectX 11 acceleration (experimental)", isOn: $directx11)
                         if !hasDirectXRuntime {
                             Text("DirectX components are missing from this build. Rebuild with the DirectX runtime, or turn this off to use the firmware display.")

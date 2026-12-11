@@ -39,6 +39,9 @@ on:
       - "ios/Henge/Native/henge-windows.c"
       - "ios/Henge/Native/henge-windows.h"
       - "ios/Henge/Native/henge-windows-metal.m"
+      - "ios/Henge/Native/henge-ios-jit.c"
+      - "ios/Henge/Native/henge-ios-jit.h"
+      - "ios/Henge/Native/henge-address-reservations.h"
       - "tests/test_windows*"
 
 env:
@@ -69,9 +72,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Validate Windows board, storage, RAM writeback and framebuffer copies
-        run: make test-windows-platform test-windows-boot test-windows-storage test-windows-tis test-windows-framebuffer test-windows-gpu
+        run: make test-windows-platform test-windows-boot test-windows-memory test-windows-storage test-windows-tis test-windows-framebuffer test-windows-gpu
       - name: Validate portable Windows tests with Clang
-        run: make HOST_CC=clang B=build/clang test-windows-platform test-windows-boot test-windows-storage test-windows-tis test-windows-framebuffer test-windows-gpu
+        run: make HOST_CC=clang B=build/clang test-windows-platform test-windows-boot test-windows-memory test-windows-storage test-windows-tis test-windows-framebuffer test-windows-gpu
       - name: Check DirectX renderer C API
         run: |
           for COMPILER in gcc clang; do
@@ -92,7 +95,7 @@ jobs:
       - name: Boot real ArmVirtQemu to GOP
         run: |
           set -o pipefail
-          make test-windows-jit test-windows-tpm test-windows-uefi 2>&1 | tee uefi-boot.log
+          make test-windows-jit test-windows-tpm test-windows-memory test-windows-uefi 2>&1 | tee uefi-boot.log
           state_dir="$(mktemp -d)"
           build/test_windows_uefi ios/Henge/Resources/edk2-secure-code.fd ios/Henge/Resources/edk2-secure-vars.fd 4 "$state_dir" 2>&1 | tee -a uefi-boot.log
           # Exercise APFS reservation, the RAM worker and shutdown on Darwin.
@@ -193,7 +196,7 @@ jobs:
 
       - name: Validate the Windows platform and ARM64 JIT diagnostic
         working-directory: Henge
-        run: make test-windows-platform test-windows-boot test-windows-storage test-windows-tis test-windows-framebuffer test-windows-gpu test-windows-jit
+        run: make test-windows-platform test-windows-boot test-windows-memory test-windows-storage test-windows-tis test-windows-framebuffer test-windows-gpu test-windows-jit
 
       - name: Build the iOS TPM 2.0 engine
         working-directory: Henge

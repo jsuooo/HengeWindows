@@ -301,6 +301,15 @@ test-windows-boot: $(B)/test_windows_boot
 	$(B)/test_windows_boot
 .PHONY: test-windows-boot
 
+$(B)/test_windows_address_space: tests/test_windows_address_space.c ios/Henge/Native/henge-address-reservations.h | $(B)
+	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -O2 $< -o $@
+$(B)/test_windows_ram_mapping: tests/test_windows_ram_mapping.c windows/ram_backing.c windows/ram_backing.h | $(B)
+	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -O2 -Iwindows $< -o $@
+test-windows-memory: $(B)/test_windows_address_space $(B)/test_windows_ram_mapping
+	$(B)/test_windows_address_space
+	$(B)/test_windows_ram_mapping
+.PHONY: test-windows-memory
+
 $(B)/test_windows_storage: tests/test_windows_storage.c devices/nvme.c devices/usb_cdrom.c devices/nvme.h devices/usb_cdrom.h | $(B)
 	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -O2 -Icore -Ihost -Idevices $(filter %.c,$^) -o $@
 test-windows-storage: $(B)/test_windows_storage

@@ -97,6 +97,13 @@ int win_ram_open(WinRam *r,uint64_t bytes,uint64_t available,int mode,const char
     void *map=map_file(fd,r->size);
     if(map==MAP_FAILED){
         int code=errno;close(fd);unlink(path);
+        if(code==ENOMEM){
+            if(err&&cap)snprintf(err,cap,
+                "Cannot map %llu MiB of disk-backed RAM: not enough virtual address space or memory resources (errno %d). "
+                "Try less guest RAM. Large file mappings also need a build signed with Extended Virtual Addressing.",
+                (unsigned long long)(bytes>>20),code);
+            errno=code;return -1;
+        }
         return sys_failure(err,cap,"Cannot map disk-backed RAM; try less guest RAM",code);
     }
     /* As before, the open mapped file disappears when the VM exits. */

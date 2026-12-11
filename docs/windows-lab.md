@@ -43,6 +43,15 @@ Direct3D 명령을 VirtIO GPU/Neptune으로 전달하고 DXMT가 Metal GPU에서
   자주 접근하는 페이지를 메모리에 보관하고, 필요에 따라 디스크로 내보낼 수 있습니다.
 - **Physical only**: 익명 메모리를 사용하며 시작 시 여유가 부족하면 오류를 표시합니다.
 - **Disk-backed**: 항상 파일 매핑을 사용합니다. VM 정지 시 매핑과 임시 파일을 해제합니다.
+- Windows 시작 전에는 JIT 준비 단계가 macOS용으로 예약했던 미사용 주소 공간(최대 60 GiB)을 해제합니다.
+  Windows는 기존 JIT 매핑을 직접 사용하므로 macOS의 일반 시작 경로에서 하던 해제를 별도로 수행해야 합니다.
+  실행 중인 JIT의 RX/RW 매핑과 다른 런타임이 소유한 주소 범위는 해제하지 않습니다.
+- `Cannot map ... disk-backed RAM ... errno 12`는 파일 매핑에 필요한 메모리 자원이나 가상 주소 공간을 확보하지 못한 오류입니다.
+  파일을 작은 구간으로 나눠도 이 엔진에는 게스트 RAM 전체를 위한 연속 주소 범위가 필요합니다.
+  화면의 **Extended address space**는 설치된 앱 서명의 실제 권한을 표시합니다.
+  `Not in app signature`이면 우선 2048 MiB로 확인하세요. 8 GiB 이상은 서명 과정에서
+  `com.apple.developer.kernel.extended-virtual-addressing` 권한이 보존된 빌드가 필요할 수 있습니다.
+  저장 공간을 늘리는 것만으로 주소 공간 제한을 해결할 수는 없습니다.
 - 파일 매핑 전에 가상 RAM 용량만큼 **실제 저장 공간을 예약**합니다. APFS에서는 `F_PREALLOCATE`,
   Linux에서는 `posix_fallocate`를 사용합니다. 공간 확보 실패는 부팅 오류로 표시하며,
   빈 sparse 파일만 만들어 쓰기 시점의 공간 부족에 의존하지 않습니다.
@@ -116,7 +125,7 @@ bash ios/scripts/build_windows_tpm.sh
 python3 -m venv build/directx-python
 build/directx-python/bin/pip install -r ios/scripts/windows_directx_requirements.txt
 build/directx-python/bin/python ios/scripts/fetch_windows_directx.py
-make test-windows-platform test-windows-boot test-windows-storage test-windows-tis test-windows-framebuffer test-windows-gpu test-windows-jit test-windows-tpm
+make test-windows-platform test-windows-boot test-windows-memory test-windows-storage test-windows-tis test-windows-framebuffer test-windows-gpu test-windows-jit test-windows-tpm
 make ios-lib
 HENGE_ENTITLEMENTS=Henge/Henge.personal.entitlements ios/scripts/package_ipa.sh
 ```
