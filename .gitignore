@@ -1,4 +1,10 @@
 build/
+/ios/deps/windows-directx/
+/ios/Henge/Resources/HengeDirectX-ARM64.iso
+/ios/Henge/Resources/legal/UTM-DirectX-Licenses.plist
+/ios/Henge/Resources/legal/Windows-DirectX-NOTICES.txt
+/ios/Henge/Resources/legal/DirectX-*-LICENSE.txt
+/ios/Henge/Resources/legal/DirectX-Upstream-License-Texts.txt
 /ios/Henge/Resources/edk2-aarch64-code.fd
 /ios/Henge/Resources/edk2-arm-vars.fd
 /ios/Henge/Resources/edk2-licenses.txt

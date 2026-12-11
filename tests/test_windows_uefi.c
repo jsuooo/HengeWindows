@@ -2,28 +2,48 @@
 // Boot real ArmVirtQemu firmware with the same board used by the iPad app.
 // No Windows distribution or fake installer is used here.
 #include "../ios/Henge/Native/henge-windows.h"
+#include "../windows/ram_backing.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
 #include <stdint.h>
 #include <string.h>
 int main(int argc,char**argv){
-    if(argc<3||argc>5)return 2;
+    if(argc<3||argc>6)return 2;
     unsigned cpus=argc>=4?(unsigned)atoi(argv[3]):1;
     const char*tpm=argc>=5?argv[4]:"";
+    int ram_mode=argc>=6?atoi(argv[5]):WIN_RAM_PHYSICAL;
+    if(ram_mode<WIN_RAM_AUTO||ram_mode>WIN_RAM_FILE)return 2;
     alarm(100);
     char err[512]={0},log[65536];
-    if(henge_windows_start(argv[1],"","","/tmp","",argv[2],512,1,cpus,tpm,err,sizeof err)){
+    if(henge_windows_start(argv[1],"","","/tmp","",argv[2],512,ram_mode,cpus,tpm,err,sizeof err)){
         fprintf(stderr,"UEFI board start failed: %s\n",err);return 1;
     }
     int gop=0;
     for(unsigned i=0;i<60&&henge_windows_state()==1;i++){
-        uint32_t w=0,h=0,f=0;uint8_t*p=henge_windows_frame_copy(&w,&h,&f);
-        if(p){henge_windows_free_frame(p);printf("UEFI configured GOP: %ux%u\n",w,h);gop=1;break;}
+        WinRamfb frame;
+        if(henge_windows_frame_info(&frame)){
+            size_t row=((size_t)frame.width*4+255)&~(size_t)255;
+            size_t bytes=row*frame.height;
+            uint8_t*p=malloc(bytes);
+            if(!p)return 1;
+            int copied=henge_windows_frame_blit(&frame,p,bytes,row);
+            WinRamfb changed=frame;changed.width++;
+            if(henge_windows_frame_blit(&changed,p,bytes,row)){free(p);return 1;}
+            free(p);
+            if(copied){printf("UEFI configured GOP with shared-buffer capture: %ux%u\n",frame.width,frame.height);gop=1;break;}
+        }
         sleep(1);
     }
+    henge_windows_memory_pressure();
     henge_windows_stop();
-    for(unsigned i=0;i<20&&henge_windows_state()==3;i++)sleep(1);
+    for(unsigned i=0;i<20;i++){
+        int state=henge_windows_state();
+        if(state!=1&&state!=3&&state!=4)break;
+        sleep(1);
+    }
+    int state=henge_windows_state();
+    if(state==1||state==3||state==4){fprintf(stderr,"FAIL: guest/RAM worker did not stop\n");return 1;}
     henge_windows_log(log,sizeof log);puts(log);
     if(!gop){fprintf(stderr,"FAIL: real UEFI did not configure the framebuffer in 60 seconds; Windows boot remains unverified.\n");return 1;}
     puts("PASS: real ArmVirtQemu initialized GOP (not a Windows installation test).");return 0;

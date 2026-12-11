@@ -34,6 +34,19 @@ static void fdt_test(uint64_t ram,unsigned cpus,int tpm){
             }
             if(!strcmp(node,"psci") && !strcmp(key,"method")){assert(l==4&&!memcmp(dt+i,"hvc",4));found_psci++;}
             if(!strcmp(node,"pcie@3f000000")&&!strcmp(key,"reg")){assert(l==16&&be(dt+i+4)==WIN_PCI_ECAM);found_pci++;}
+            if(!strcmp(node,"pcie@3f000000")&&!strcmp(key,"ranges")){
+                assert(l==56&&be(dt+i+28)==0x43000000);
+                assert(((uint64_t)be(dt+i+32)<<32|be(dt+i+36))==WIN_PCI64_MMIO);
+                assert(((uint64_t)be(dt+i+40)<<32|be(dt+i+44))==WIN_PCI64_MMIO);
+                assert(((uint64_t)be(dt+i+48)<<32|be(dt+i+52))==WIN_PCI64_MMIO_SIZE);
+            }
+            if(!strcmp(node,"pcie@3f000000")&&!strcmp(key,"interrupt-map")){
+                assert(l==8*4*8*4);
+                for(unsigned slot=0;slot<8;slot++)for(unsigned pin=1;pin<=4;pin++){
+                    const unsigned char*entry=dt+i+((slot*4+pin-1)*8)*4;
+                    assert(be(entry)==slot<<11&&be(entry+12)==pin&&be(entry+24)==WIN_PCI_IRQ-32+slot);
+                }
+            }
             if(!strcmp(node,"pl011@9000000")&&!strcmp(key,"reg")){assert(l==16&&be(dt+i+4)==WIN_UART);found_uart++;}
             i+=(l+3)&~3u;
         } else if(token==9){assert(depth==0 && i==s);ended=1;break;} else assert(0);

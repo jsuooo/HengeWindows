@@ -1,0 +1,7 @@
+virglrenderer public API:
+https://github.com/utmapp/virglrenderer
+dd0652b13e589c4c124ea79123a3adcd85173f4f
+MIT license; notices are retained in virglrenderer.h.
+
+Runtime binaries: UTM v5.0.9-2, ios/scripts/fetch_windows_directx.py.
+The public ABI is resolved by symbol at runtime; no QEMU engine is loaded.

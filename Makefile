@@ -135,7 +135,7 @@ IOS_CC = xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=17.0 -isy
 IOS_DEPS ?= $(if $(wildcard ios/deps/include/slirp/libslirp.h),$(CURDIR)/ios/deps,$(HOME)/Documents/Coding/Husk/build/ios-arm64/sysroot)
 IOS_CFLAGS = -std=c11 -Wall -Wextra -O2 -g -Icore -Ihost -Idevices -I$(IOS_DEPS)/include/slirp
 IB = build/ios
-IOS_SRC = windows/virt_platform.c windows/fw_cfg.c windows/ram_backing.c windows/acpi.c windows/pflash.c windows/tpm_tis.c windows/tpm_backend.c $(wildcard core/*.c) host/prof_ios.c host/jit_region.c host/disk.c host/vm.c host/snapshot.c host/dt_fixup.c host/net_slirp.c host/dns_proxy.c host/share.c host/audio_mac.c host/hvsparse.c host/usb_host.c \
+IOS_SRC = windows/virt_platform.c windows/fw_cfg.c windows/framebuffer.c windows/gpu_backend.c windows/ram_backing.c windows/acpi.c windows/pflash.c windows/tpm_tis.c windows/tpm_backend.c $(wildcard core/*.c) host/prof_ios.c host/jit_region.c host/disk.c host/vm.c host/snapshot.c host/dt_fixup.c host/net_slirp.c host/dns_proxy.c host/share.c host/audio_mac.c host/hvsparse.c host/usb_host.c \
           $(filter-out devices/pvg_mac.m,$(wildcard devices/*.c))
 IOS_OBJ = $(patsubst %.c,$(IB)/%.o,$(IOS_SRC)) $(IB)/host/enter.o $(IB)/devices/pvg_metal.o
 
@@ -145,6 +145,9 @@ $(IB)/core/mmu.o: core/mmu.c core/*.h host/*.h devices/*.h
 $(IB)/windows/tpm_backend.o: windows/tpm_backend.c windows/tpm_backend.h windows/tpm_tis.h ios/deps/include/libtpms/tpm_library.h
 	@mkdir -p $(dir $@)
 	$(IOS_CC) $(IOS_CFLAGS) -DHENGE_WITH_LIBTPMS -Iios/deps/include -c $< -o $@
+$(IB)/windows/%.o: windows/%.c windows/*.h
+	@mkdir -p $(dir $@)
+	$(IOS_CC) $(IOS_CFLAGS) -c $< -o $@
 $(IB)/%.o: %.c core/*.h host/*.h devices/*.h
 	@mkdir -p $(dir $@)
 	$(IOS_CC) $(IOS_CFLAGS) -c $< -o $@
@@ -304,11 +307,23 @@ test-windows-storage: $(B)/test_windows_storage
 	$(B)/test_windows_storage
 .PHONY: test-windows-storage
 
+$(B)/test_windows_framebuffer: tests/test_windows_framebuffer.c windows/framebuffer.c windows/framebuffer.h windows/fw_cfg.h | $(B)
+	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -O2 -Iwindows $(filter %.c,$^) -o $@
+test-windows-framebuffer: $(B)/test_windows_framebuffer
+	$(B)/test_windows_framebuffer
+.PHONY: test-windows-framebuffer
+
+$(B)/test_windows_gpu: tests/test_windows_gpu.c devices/virtio_gpu.c devices/virtio.c devices/pcie.c windows/framebuffer.c devices/virtio_gpu.h windows/gpu_backend.h | $(B)
+	$(HOST_CC) -std=gnu11 -Wall -Wextra -Werror -O2 -Icore -Ihost -Idevices -Iwindows $(filter %.c,$^) -pthread -o $@
+test-windows-gpu: $(B)/test_windows_gpu
+	$(B)/test_windows_gpu
+.PHONY: test-windows-gpu
+
 TPM_CFLAGS = $(shell pkg-config --cflags libtpms 2>/dev/null)
 TPM_LIBS = $(shell pkg-config --libs libtpms 2>/dev/null)
 TPM_DEFINE = $(if $(TPM_LIBS),-DHENGE_WITH_LIBTPMS,)
-WIN_UEFI_SRC = windows/virt_platform.c windows/fw_cfg.c windows/ram_backing.c windows/acpi.c windows/pflash.c windows/tpm_tis.c windows/tpm_backend.c
-WIN_UEFI_DEV = $(addprefix $(B)/,gicv3.o pl011.o pl031.o timer.o pcie.o virtio.o virtio_blk.o xhci.o usb_cdrom.o nvme.o)
+WIN_UEFI_SRC = windows/virt_platform.c windows/fw_cfg.c windows/framebuffer.c windows/gpu_backend.c windows/ram_backing.c windows/acpi.c windows/pflash.c windows/tpm_tis.c windows/tpm_backend.c
+WIN_UEFI_DEV = $(addprefix $(B)/,gicv3.o pl011.o pl031.o timer.o pcie.o virtio.o virtio_blk.o virtio_gpu.o xhci.o usb_cdrom.o nvme.o)
 $(B)/test_windows_uefi: tests/test_windows_uefi.c ios/Henge/Native/henge-windows.c $(WIN_UEFI_SRC) $(ENGINE) $(WIN_UEFI_DEV)
 	$(CC) $(CFLAGS) -DHENGE_WINDOWS_HOST_TEST $(TPM_DEFINE) $(TPM_CFLAGS) -Iwindows $^ $(TPM_LIBS) -o $@
 test-windows-uefi: $(B)/test_windows_uefi

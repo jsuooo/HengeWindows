@@ -33,6 +33,7 @@ typedef struct HvPcie {
     HvPciDev *dev[HV_PCI_SLOTS];
     HvPciDev bridge;
     uint64_t mmio_base, mmio_size;
+    uint64_t mmio64_base, mmio64_size;
 } HvPcie;
 
 HvPcie *hv_pcie_create(HvMachine *m, HvGic *gic, uint64_t ecam_pa, uint64_t ecam_size, uint64_t mmio_pa,
@@ -42,6 +43,7 @@ void hv_pci_init(HvPciDev *d, uint16_t vendor, uint16_t device, uint32_t class_r
                  uint16_t sub_id);
 void hv_pci_add_bar(HvPciDev *d, int bar, uint64_t size, int is64);
 int hv_pcie_attach(HvPcie *p, HvPciDev *d); /* returns the slot, or -1 */
+int hv_pcie_add_mmio64(HvPcie *p,uint64_t base,uint64_t size);
 uint64_t hv_pci_bar_addr(HvPciDev *d, int bar);
 void hv_pci_set_intx(HvPciDev *d, int level);
 

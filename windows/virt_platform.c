@@ -3,7 +3,7 @@
 #include <string.h>
 #include <stdio.h>
 
-typedef struct { unsigned char data[4096], strings[1024]; size_t n, ns; int error; } Dtb;
+typedef struct { unsigned char data[8192], strings[1024]; size_t n, ns; int error; } Dtb;
 static void be32(unsigned char *p, uint32_t x) { p[0]=x>>24; p[1]=x>>16; p[2]=x>>8; p[3]=x; }
 static void bytes(Dtb *d, const void *p, size_t n) {
     if (d->error || n > sizeof(d->data)-d->n) { d->error=1; return; }
@@ -23,7 +23,7 @@ static void end(Dtb *d){word(d,2);}
 static void prop(Dtb *d,const char *s,const void *p,size_t n){word(d,3);word(d,(uint32_t)n);word(d,name(d,s));bytes(d,p,n);align4(d);}
 static void str(Dtb *d,const char *s,const char *v){prop(d,s,v,strlen(v)+1);}
 static void cells(Dtb *d,const char *s,const uint32_t *v,size_t n){
-    if(n>128){d->error=1;return;} unsigned char b[512];for(size_t i=0;i<n;i++)be32(b+4*i,v[i]);prop(d,s,b,n*4);
+    if(n>256){d->error=1;return;} unsigned char b[1024];for(size_t i=0;i<n;i++)be32(b+4*i,v[i]);prop(d,s,b,n*4);
 }
 #define C(d,s,...) cells(d,s,(uint32_t[]){__VA_ARGS__},sizeof((uint32_t[]){__VA_ARGS__})/4)
 #define REG(d,b,n) C(d,"reg",(uint32_t)((b)>>32),(uint32_t)(b),(uint32_t)((n)>>32),(uint32_t)(n))
@@ -57,15 +57,16 @@ size_t win_build_fdt_config(void *buffer,size_t capacity,uint64_t ram_bytes,unsi
     if(tpm){begin(p,"tpm@c000000");str(p,"compatible","tcg,tpm-tis-mmio");REG(p,WIN_TPM_BASE,WIN_TPM_SIZE);end(p);}
     begin(p,"pcie@3f000000");str(p,"compatible","pci-host-ecam-generic");str(p,"device_type","pci");
     C(p,"#address-cells",3);C(p,"#size-cells",2);C(p,"#interrupt-cells",1);C(p,"bus-range",0,0);
-    REG(p,WIN_PCI_ECAM,WIN_PCI_ECAM_SIZE);C(p,"ranges",0x02000000,0,(uint32_t)WIN_PCI_MMIO,0,(uint32_t)WIN_PCI_MMIO,0,(uint32_t)WIN_PCI_MMIO_SIZE);
+    REG(p,WIN_PCI_ECAM,WIN_PCI_ECAM_SIZE);
+    C(p,"ranges",0x02000000,0,(uint32_t)WIN_PCI_MMIO,0,(uint32_t)WIN_PCI_MMIO,0,(uint32_t)WIN_PCI_MMIO_SIZE,
+      0x43000000,(uint32_t)(WIN_PCI64_MMIO>>32),0,(uint32_t)(WIN_PCI64_MMIO>>32),0,(uint32_t)(WIN_PCI64_MMIO_SIZE>>32),0);
     C(p,"interrupt-map-mask",0xf800,0,0,7);
-    uint32_t map[4*4*8];size_t k=0;
-    for(uint32_t dev=0;dev<4;dev++)for(uint32_t pin=1;pin<=4;pin++){
+    uint32_t map[8*4*8];size_t k=0;
+    for(uint32_t dev=0;dev<8;dev++)for(uint32_t pin=1;pin<=4;pin++){
         uint32_t entry[]={dev<<11,0,0,pin,1,0,WIN_PCI_IRQ-32+dev,4};
         memcpy(map+k,entry,sizeof entry);k+=8;
     }
-    /* Only advertise the first four slots, where the bridge, disks and USB controller live. */
-    cells(p,"interrupt-map",map,4*4*8);prop(p,"dma-coherent","",0);end(p);
+    cells(p,"interrupt-map",map,8*4*8);prop(p,"dma-coherent","",0);end(p);
     end(p);word(p,9);
     size_t total=56+d.n+d.ns;if(d.error||capacity<total)return 0;
     unsigned char *b=buffer;memset(b,0,total);

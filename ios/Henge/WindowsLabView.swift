@@ -20,6 +20,8 @@ struct WindowsLabView: View {
     @AppStorage("henge.windows.tpm2") private var tpmEnabled = true
     @AppStorage("henge.windows.ramMiB") private var ram = 4096
     @AppStorage("henge.windows.ramMode") private var ramMode = 0
+    @AppStorage("henge.windows.displayHz") private var displayHz = 30
+    @AppStorage("henge.windows.directx11") private var directx11 = true
     @State private var varsTemplate: URL?
     @State private var varsScoped = false
     @State private var target: URL?
@@ -30,12 +32,24 @@ struct WindowsLabView: View {
     @State private var input = ""
     @State private var error: String?
     @State private var jitReady = JITBootstrap.ready
+    @State private var starting = false
+    @State private var startCancelled = false
 
     private enum ImportKind { case firmware, disk, vars }
     private var bundledFirmware: URL? { Bundle.main.url(forResource: secureBoot ? "edk2-secure-code" : "edk2-aarch64-code", withExtension: "fd") }
     private var bundledVars: URL? { Bundle.main.url(forResource: secureBoot ? "edk2-secure-vars" : "edk2-arm-vars", withExtension: "fd") }
-    private var busy: Bool { state == 1 || state == 3 }
+    private var driverCD: URL? { Bundle.main.url(forResource: "HengeDirectX-ARM64", withExtension: "iso") }
+    private var driverCDAttached: Bool { disk != nil && disk == driverCD }
+    private var graphicsFrameworks: String { Bundle.main.privateFrameworksPath ?? Bundle.main.bundlePath + "/Frameworks" }
+    private var hasDirectXRuntime: Bool {
+        ["dxmt-native", "virglrenderer.1", "epoxy.0", "vulkan.1", "EGL", "GLESv2"].allSatisfy {
+            FileManager.default.fileExists(atPath: graphicsFrameworks + "/\($0).framework/\($0)")
+        }
+    }
+    private var busy: Bool { starting || state == 1 || state == 3 || state == 4 }
     private var status: String {
+        if startCancelled && busy { return "Stopping…" }
+        if starting || state == 4 { return "Preparing guest memory…" }
         switch state {
         case 1: return "Running ARM64 firmware"
         case 2: return "Firmware stopped"
@@ -82,7 +96,25 @@ struct WindowsLabView: View {
                             Text("Physical only").tag(1)
                             Text("Disk-backed").tag(2)
                         }
-                        Text("Auto uses a temporary mapped file if the guest exceeds available iPad RAM. Hot pages stay cached; cold pages may be written to storage. Changes apply on next boot.")
+                        Text("Auto uses storage when guest RAM exceeds available iPad memory. Disk-backed RAM reserves the selected capacity plus 1 GiB free space and writes modified pages in the background. Hot pages stay cached. Changes apply on next boot.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        Toggle("DirectX 11 acceleration (experimental)", isOn: $directx11)
+                        if !hasDirectXRuntime {
+                            Text("DirectX components are missing from this build. Rebuild with the DirectX runtime, or turn this off to use the firmware display.")
+                                .font(.caption).foregroundStyle(.orange)
+                        }
+                        Text("Install the included Windows ARM64 3D driver and restart Windows. Supports DirectX 10/11 through Metal; DirectX 12 is unavailable on this iOS backend.")
+                            .font(.caption).foregroundStyle(.secondary)
+                        if let driverCD {
+                            Button("Attach DirectX driver CD") { releaseDisk(); disk = driverCD; error = nil }
+                                .disabled(target == nil)
+                            Text("After installing Windows, attach this CD and boot the system disk. Run Install-DirectX.ps1 from an Administrator PowerShell on the CD, then restart Windows.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        Picker("Display frame rate", selection: $displayHz) {
+                            ForEach([15, 30, 60], id: \.self) { Text("\($0) fps").tag($0) }
+                        }
+                        Text("30 fps leaves more CPU time for Windows; 60 fps uses more power. Low Power Mode limits presentation to 30 fps.")
                             .font(.caption).foregroundStyle(.secondary)
                         Divider()
                         fileRow("Firmware", detail: firmware?.lastPathComponent ?? (bundledFirmware == nil ? "UEFI missing" : "Bundled ARM64 UEFI"),
@@ -126,7 +158,7 @@ struct WindowsLabView: View {
                     }
                     HStack {
                         if busy {
-                            Button(role: .destructive) { henge_windows_stop(); refresh() } label: {
+                            Button(role: .destructive) { startCancelled = true; henge_windows_stop(); refresh() } label: {
                                 Label("Stop", systemImage: "stop.fill").frame(maxWidth: .infinity)
                             }.buttonStyle(.borderedProminent).disabled(state == 3)
                         } else if !jitReady {
@@ -135,7 +167,7 @@ struct WindowsLabView: View {
                             }.buttonStyle(.borderedProminent)
                         } else {
                             Button { start() } label: {
-                                Label(disk != nil ? "Start Windows installer" : "Boot system disk",
+                                Label(driverCDAttached ? "Boot Windows with driver CD" : (disk != nil ? "Start Windows installer" : "Boot system disk"),
                                       systemImage: "play.fill").frame(maxWidth: .infinity)
                             }.buttonStyle(.borderedProminent)
                         }
@@ -143,11 +175,11 @@ struct WindowsLabView: View {
                     if !busy && jitReady { Button("Run hardware diagnostic") { start(diagnostic: true) } }
                     if busy {
                         VStack(alignment: .leading, spacing: 8) {
-                            Label("Metal display • GOP framebuffer", systemImage: "display").font(.headline)
-                            WindowsMetalDisplay()
+                            Label(directx11 ? "DirectX 11 / firmware display" : "Metal firmware display", systemImage: "display").font(.headline)
+                            WindowsMetalDisplay(preferredFramesPerSecond: displayHz)
                                 .aspectRatio(16.0 / 9.0, contentMode: .fit)
                                 .clipShape(RoundedRectangle(cornerRadius: 12))
-                            Text("Tap to click, two-finger tap for right click, drag to move the mouse. Tap the screen to focus a physical keyboard. DirectX acceleration is not implemented.")
+                            Text("Tap to click, two-finger tap for right click, drag to move the mouse. Tap the screen to focus a physical keyboard.")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }
@@ -228,7 +260,7 @@ struct WindowsLabView: View {
         .sheet(isPresented: $jit.showSetup) { JITSetupFlow() }
         .task(id: scenePhase) {
             guard scenePhase == .active else {
-                if scenePhase == .background { henge_windows_stop() }
+                if scenePhase == .background { startCancelled = true; henge_windows_stop() }
                 return
             }
             jit.enableAtLaunchIfAsked()
@@ -253,6 +285,9 @@ struct WindowsLabView: View {
         .onChange(of: jit.attachGeneration) { _ in
             JITBootstrap.prewarm()
             jitReady = JITBootstrap.ready
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            henge_windows_memory_pressure()
         }
     }
 
@@ -316,8 +351,8 @@ struct WindowsLabView: View {
     }
     private func start(diagnostic: Bool = false) {
         error = nil
-        var message = [CChar](repeating: 0, count: 512)
         if !diagnostic {
+            if directx11 && !hasDirectXRuntime { error = "The DirectX runtime is missing. Rebuild the app or turn off DirectX 11 acceleration."; return }
             guard firmware != nil || (bundledFirmware != nil && bundledVars != nil) else {
                 error = "ARM64 UEFI files are missing from this build."; return
             }
@@ -348,25 +383,44 @@ struct WindowsLabView: View {
             return
         }
         let template = diagnostic ? "" : (varsTemplate ?? (firmware == nil ? bundledVars : nil))?.path ?? ""
-        let result = firmwarePath.withCString { fp in
-            diskPath.withCString { dp in
-                targetPath.withCString { tp in
-                    cache.withCString { cp in
-                        varsPath.withCString { vp in
-                            template.withCString { vt in
-                                tpmPath.withCString { tpm in
-                                    message.withUnsafeMutableBufferPointer { buf in
-                                        henge_windows_start(fp, dp, tp, cp, vp, vt, UInt32(ram), Int32(ramMode), UInt32(diagnostic ? 1 : vcpus), tpm, buf.baseAddress, buf.count)
+        let selectedRAM = UInt32(ram), selectedMode = Int32(ramMode)
+        let selectedCPUs = UInt32(diagnostic ? 1 : vcpus)
+        let selectedGraphics: Int32 = !diagnostic && directx11 ? 1 : 0
+        let frameworks = graphicsFrameworks
+        starting = true
+        startCancelled = false
+        // Storage reservation and firmware I/O can take time. Keep UIKit and
+        // the Stop button responsive while the native board prepares.
+        Task {
+            let outcome = await Task.detached(priority: .userInitiated) { () -> (Int32, String) in
+                if frameworks.withCString({ henge_windows_configure_graphics(selectedGraphics, $0) }) != 0 {
+                    return (-1, "Graphics cannot change while a Windows session is active.")
+                }
+                var message = [CChar](repeating: 0, count: 512)
+                let result = firmwarePath.withCString { fp in
+                    diskPath.withCString { dp in
+                        targetPath.withCString { tp in
+                            cache.withCString { cp in
+                                varsPath.withCString { vp in
+                                    template.withCString { vt in
+                                        tpmPath.withCString { tpm in
+                                            message.withUnsafeMutableBufferPointer { buf in
+                                                henge_windows_start(fp, dp, tp, cp, vp, vt, selectedRAM, selectedMode, selectedCPUs, tpm, buf.baseAddress, buf.count)
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                 }
-            }
+                return (result, String(cString: message))
+            }.value
+            starting = false
+            if startCancelled || scenePhase != .active { henge_windows_stop() }
+            if outcome.0 != 0 && !startCancelled { error = outcome.1 }
+            refresh()
         }
-        if result != 0 { error = String(cString: message) }
-        refresh()
     }
     private func sendInput() {
         let data = Array((input + "\r").utf8)

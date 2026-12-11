@@ -1,6 +1,8 @@
 > **Henge Windows Lab (experimental fork):** This branch is a Windows-on-ARM
-> bring-up project with experimental UEFI/ACPI, Metal framebuffer display and
-> adjustable file-backed guest RAM. A successful Windows boot is **not yet verified**. See
+> bring-up project with experimental UEFI/ACPI, Metal shared-buffer display and
+> adjustable, storage-reserved file-backed guest RAM with background writeback.
+> Experimental DirectX 11 acceleration uses a VirtIO GPU, the ARM64X Windows driver,
+> Neptune and DXMT on Metal. Windows boot and DirectX rendering in this fork are **not yet verified on iPad**. See
 > [Windows Lab status and build instructions](docs/windows-lab.md).
 > The rest of this README documents the original Henge macOS emulator, not the
 > features implemented by this fork. Do not install upstream releases expecting Windows support.

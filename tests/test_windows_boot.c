@@ -10,6 +10,8 @@
 #include <stdlib.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <fcntl.h>
+#include <errno.h>
 static uint8_t ram[65536];
 static uint32_t be32(const uint8_t*p){return (uint32_t)p[0]<<24|(uint32_t)p[1]<<16|(uint32_t)p[2]<<8|p[3];}
 static uint32_t le32(const uint8_t*p){return (uint32_t)p[3]<<24|(uint32_t)p[2]<<16|(uint32_t)p[1]<<8|p[0];}
@@ -63,7 +65,16 @@ static void test_acpi(WinAcpi*a,unsigned cpus,int tpm){
         const uint8_t*t=a->tables+off;assert(!memcmp(t,sig[i],4)&&sum(t,le32(t+4))==0);
         if(i==1){assert(le32(t+4)==44+80*cpus+24+16);for(unsigned j=0;j<cpus;j++){const uint8_t*g=t+44+80*j;assert(g[0]==11&&g[1]==80&&le32(g+8)==j&&le64(g+68)==j);}}
         if(i==4){assert(le32(t+4)==52&&le32(t+48)==6);}
-        if(i==0){uint64_t dsdt=le64(t+140)-base;assert(dsdt<a->tables_len);assert(!memcmp(a->tables+dsdt,"DSDT",4));}
+        if(i==0){
+            uint64_t dsdt=le64(t+140)-base;assert(dsdt<a->tables_len);assert(!memcmp(a->tables+dsdt,"DSDT",4));
+            const uint8_t*d=a->tables+dsdt;size_t bytes=le32(d+4);int high_window=0;
+            for(size_t k=36;k+46<=bytes;k++)if(d[k]==0x8a&&d[k+1]==43&&d[k+2]==0&&le64(d+k+14)==WIN_PCI64_MMIO){
+                assert(d[k+4]==0x0c&&d[k+5]==7);
+                assert(le64(d+k+22)==WIN_PCI64_MMIO+WIN_PCI64_MMIO_SIZE-1&&le64(d+k+38)==WIN_PCI64_MMIO_SIZE);
+                high_window++;
+            }
+            assert(high_window==1);
+        }
     }
     /* Fresh unrelocated tables are what the actual guest receives. */
     assert(win_acpi_build_config(a,cpus,tpm)==0);
@@ -108,19 +119,34 @@ static void test_ram(void){
     assert(win_ram_open(&r,128ull<<20,768ull<<20,WIN_RAM_PHYSICAL,"/tmp",error,sizeof error)==-1);
     assert(win_ram_open(&r,128ull<<20,800ull<<20,WIN_RAM_AUTO,"/tmp",error,sizeof error)==0);
     assert(r.file_backed&&r.fd>=0);((uint8_t*)r.data)[4096]=0x5a;
+    struct stat st;assert(!fstat(r.fd,&st)&&st.st_size==(128ll<<20));
+    assert(fcntl(r.fd,F_GETFD)&FD_CLOEXEC);
+    assert(win_ram_writeback(&r,64u<<20)==0);
     uint8_t b=0;assert(pread(r.fd,&b,1,4096)==1&&b==0x5a);
     win_ram_close(&r);
-    /* Multiple fixed-size mappings must share a contiguous address space and
-       use the correct file offset at the chunk boundary. */
-    assert(win_ram_open(&r,384ull<<20,2ull<<30,WIN_RAM_FILE,"/tmp",error,sizeof error)==0);
+    /* A large mapping (or chunked fallback) must keep the correct file offset
+       and contiguous guest address space across a 256 MiB boundary. */
+    int opened=win_ram_open(&r,384ull<<20,2ull<<30,WIN_RAM_FILE,"/tmp",error,sizeof error);
+    if(opened)fprintf(stderr,"Large RAM mapping failed: %s\n",error);
+    assert(opened==0);
     uint8_t *data=r.data; data[(256ull<<20)-1]=0x37;data[256ull<<20]=0x91;
     uint8_t pair[2]={0};assert(pread(r.fd,pair,2,(256ull<<20)-1)==2);
     assert(pair[0]==0x37 && pair[1]==0x91);
+    errno=0;assert(win_ram_writeback(&r,1)==-1&&errno==EINVAL&&r.writeback_offset==0);
+    /* Six bounded requests cover the mapping, including the chunk boundary,
+       then wrap around. Writeback must preserve guest bytes. */
+    for(unsigned i=0;i<6;i++)assert(win_ram_writeback(&r,64u<<20)==0);
+    assert(r.writeback_offset==0);
+    assert(data[(256ull<<20)-1]==0x37 && data[256ull<<20]==0x91);
+    assert(pread(r.fd,pair,2,(256ull<<20)-1)==2&&pair[0]==0x37&&pair[1]==0x91);
     win_ram_close(&r);
+    assert(r.data==NULL&&r.fd==-1&&r.size==0);
+    assert(win_ram_writeback(&r,64u<<20)==-1);
+    assert(win_ram_open(&r,128ull<<20,512ull<<20,WIN_RAM_FILE,"/tmp",error,sizeof error)==-1);
     assert(win_ram_open(&r,128ull<<20,2ull<<30,WIN_RAM_FILE,"/no/such/path",error,sizeof error)==-1);
     assert(strstr(error,"errno")!=NULL);
 }
 int main(void){
     test_dma();test_flash();test_ram();
-    puts("PASS: ACPI relocation/checksums, fw_cfg DMA, RAMFB validation, persistent CFI flash, automatic disk-backed guest RAM");
+    puts("PASS: ACPI relocation/checksums, fw_cfg DMA, RAMFB validation, persistent CFI flash, reserved disk-backed RAM and bounded writeback");
 }

@@ -130,6 +130,24 @@ static void window_write(void *opaque, uint64_t off, uint64_t v, unsigned size) 
     HvPciDev *d = bar_lookup(p, p->mmio_base + off, &bar, &boff);
     if (d && d->bar_write) d->bar_write(d, bar, boff, v, size);
 }
+static uint64_t window64_read(void *opaque,uint64_t off,unsigned size){
+    HvPcie*p=opaque;int bar;uint64_t boff;
+    HvPciDev*d=bar_lookup(p,p->mmio64_base+off,&bar,&boff);
+    return d&&d->bar_read?d->bar_read(d,bar,boff,size):~0ull;
+}
+static void window64_write(void *opaque,uint64_t off,uint64_t value,unsigned size){
+    HvPcie*p=opaque;int bar;uint64_t boff;
+    HvPciDev*d=bar_lookup(p,p->mmio64_base+off,&bar,&boff);
+    if(d&&d->bar_write)d->bar_write(d,bar,boff,value,size);
+}
+int hv_pcie_add_mmio64(HvPcie*p,uint64_t base,uint64_t size){
+    if(!p||p->mmio64_size||!size||base>UINT64_MAX-size)return -1;
+    p->mmio64_base=base;p->mmio64_size=size;
+    if(hv_machine_add_mmio(p->m,base,size,p,window64_read,window64_write,"pcie-mmio64")){
+        p->mmio64_base=p->mmio64_size=0;return -1;
+    }
+    return 0;
+}
 
 int hv_pcie_attach(HvPcie *p, HvPciDev *d) {
     for (int s = 0; s < HV_PCI_SLOTS; s++) {

@@ -23,31 +23,82 @@ x86-64 Windows 자체의 부팅을 지원하지 않으며 1~8개의 ARM64 vCPU �
 | UEFI CFI pflash 및 영구 변수 저장 | QEMU v10.2.0의 EDK2 번들 및 변수 저장; ARM64 Mac에서 GOP 800×600 초기화 확인 |
 | 128 MiB~16 GiB 가상 RAM | Auto / Physical only / Disk-backed, 다음 부팅 시 적용 |
 | 읽기 전용 ISO, sparse 시스템 디스크 | USB MSC DVD-ROM + PCIe NVMe, 프로토콜 단위 테스트 통과; 게스트 검증 필요 |
-| Metal 화면 출력 | MetalKit 텍스처 렌더링, 실기 테스트 필요 |
+| Metal 화면 출력 | 재사용 공유 버퍼 + GPU 샘플링/확대, 15/30/60 fps 선택; 실기 테스트 필요 |
 | USB 키보드 및 마우스 | 범용 xHCI HID 모델, 게스트 테스트 필요 |
 | Windows ARM64 설치/부팅 | 펌웨어 기반 구현 진행, 실제 OS 부팅 미검증 |
 | TPM 2.0 | libtpms 기반 소프트웨어 TPM, TIS FIFO 및 디스크별 NV 상태 보존; Windows 검증 필요 |
 | Secure Boot | Debian AAVMF Secure Boot 펌웨어와 Microsoft-enrolled 변수; Windows 서명 검증 실기 테스트 필요 |
 | 다중 vCPU | 1~8개, PSCI CPU_ON/OFF, FDT/MADT/GIC 토폴로지 |
-| DirectX/WDDM GPU 가속, 네트워크 | 미구현 |
+| DirectX 10/11 가속 | VirtIO GPU + Neptune + DXMT/Metal, 서명된 ARM64X 드라이버 CD 제공; 프로토콜 테스트 통과, iPad/Windows 통합 미검증 |
+| DirectX 12, 네트워크 | 미구현 |
 
-Metal은 게스트의 선형 GOP/RAMFB 프레임버퍼를 iPad GPU로 표시합니다.
-Windows 내부 Direct3D 명령을 Metal로 번역하는 가상 GPU는 아닙니다.
-게스트가 프레임버퍼에 출력해야 화면이 나타납니다.
+펌웨어는 GOP/RAMFB로 표시합니다. Windows 3D 드라이버를 설치한 뒤에는
+Direct3D 명령을 VirtIO GPU/Neptune으로 전달하고 DXMT가 Metal GPU에서 실행합니다.
+일반 데스크톱의 GDI 복사에는 VirGL 보조 컨텍스트와 ANGLE Metal을 사용합니다.
 
 ## 가상 RAM과 디스크 기반 메모리
 
 - **Auto**: 시작 시 호스트의 가용 메모리를 확인합니다. 여유가 부족하면
-  게스트 RAM 전체를 임시 sparse 파일에 256 MiB 단위로 연속 매핑합니다. OS의 파일 페이지 캐시가
+  게스트 RAM 전체를 임시 파일에 연속 매핑합니다. 단일 매핑이 거부되면 256 MiB 단위 매핑으로 재시도합니다. OS의 파일 페이지 캐시가
   자주 접근하는 페이지를 메모리에 보관하고, 필요에 따라 디스크로 내보낼 수 있습니다.
 - **Physical only**: 익명 메모리를 사용하며 시작 시 여유가 부족하면 오류를 표시합니다.
 - **Disk-backed**: 항상 파일 매핑을 사용합니다. VM 정지 시 매핑과 임시 파일을 해제합니다.
-- 실제 SSD에 쓰일 수 있으므로 가상 RAM 용량 + 1 GiB 이상의 여유 저장 공간이 필요합니다.
-  별도의 Windows 시스템 디스크 공간도 고려하세요.
+- 파일 매핑 전에 가상 RAM 용량만큼 **실제 저장 공간을 예약**합니다. APFS에서는 `F_PREALLOCATE`,
+  Linux에서는 `posix_fallocate`를 사용합니다. 공간 확보 실패는 부팅 오류로 표시하며,
+  빈 sparse 파일만 만들어 쓰기 시점의 공간 부족에 의존하지 않습니다.
+  가상 RAM 용량 + 1 GiB 이상의 여유 저장 공간이 필요하고, 별도의 Windows 시스템 디스크 공간도 필요합니다.
+- 전용 작업 스레드가 250 ms마다 최대 16 MiB 구간의 변경 사항을 `MS_ASYNC`로 저장 요청합니다.
+  앱 메모리 경고 시 다음 요청 구간을 256 MiB로 늘립니다. 페이지를 무효화하거나 버리지 않으며,
+  실제 회수 시점과 메모리 상주량은 iPadOS가 결정합니다. 저장 공간은 RAM보다 느립니다.
+- 메모리 준비와 펌웨어 읽기는 UI와 별도 작업에서 수행합니다. 준비 중에도 상태 확인과 Stop 요청을 처리하며,
+  정지 시 RAM 작업 스레드를 종료한 뒤 매핑과 임시 파일을 해제합니다.
 - 12GB iPad Pro M4에서는 우선 4~6 GiB Auto로 테스트하는 것이 좋습니다.
   8~16 GiB는 저장 공간과 iPadOS의 메모리 제한에 따라 더 느리거나 종료될 수 있습니다.
 - 이 기능은 iPadOS의 앱 메모리 제한을 우회하지 않으며, 실행 중 RAM 크기를 바꾸거나
   익명 메모리를 자동으로 파일로 전환하는 방식은 아닙니다. 게스트 Windows의 페이지 파일과도 별개입니다.
+
+## 화면 출력과 그래픽 가속 범위
+
+- DirectX 경로의 렌더링과 셰이더 실행은 `Windows D3D11 → ARM64X WDDM/UMD → VirtIO GPU → Neptune → DXMT → Metal` 순서입니다.
+  Windows 커널 드라이버와 UMD는 [UTM viogpu-wddm v0.6](https://github.com/utmapp/viogpu-wddm/releases/tag/v0.6)의 서명된 패키지를 재사용합니다.
+  ARM64X 패키지는 ARM64 네이티브 및 에뮬레이션된 x64 프로그램을 위한 UMD를 포함합니다.
+- GPU가 만든 Metal 텍스처는 유지된 참조로 렌더러에 전달해 CPU 프레임 복사 없이 표시합니다.
+  GPU 리소스 삭제나 VM 정지 시에도 이미 제출한 Metal 작업이 사용하는 텍스처의 수명을 보존합니다.
+  직접 내보내기가 불가능한 일반 화면 리소스에는 readback 경로를 사용합니다.
+- 펌웨어/CPU 프레임버퍼는 매 프레임 `malloc → 복사 → texture.replace`를
+  거치던 경로를 재사용하는 3개의 `MTLBuffer`와 버퍼 기반 텍스처로 바꿨습니다.
+  게스트 화면에서 Metal 공유 메모리로 한 번만 복사하며 GPU 완료 전에는 해당 버퍼를 재사용하지 않습니다.
+- 15/30/60 fps를 선택할 수 있고 기본값은 30 fps입니다. 저전력 모드에서는 최대 30 fps로 제한합니다.
+  프레임률이 높을수록 CPU 복사와 GPU 표시 작업도 늘어납니다. 시작 로그에 실제 Metal 장치 이름을 기록합니다.
+- 프레임버퍼 주소, 크기, 형식, 원본/대상 행 간격과 버퍼 범위를 검사합니다.
+  캡처 도중 해상도가 바뀌거나 VM/장치가 잠겨 있으면 그 프레임을 건너뛰고 다음 프레임에서 재시도합니다.
+- GPU 명령은 CPU 0의 호스트 스레드에서 처리해 EGL 컨텍스트가 여러 vCPU 스레드 사이를 이동하지 않게 합니다.
+  이벤트 링의 fence는 렌더러 완료 콜백을 받은 뒤 VirtIO 응답을 반환합니다. 초기화/reset 때 오래된 응답을 새 큐에 쓰지 않습니다.
+- 호스트 가시 GPU BAR는 64 GiB부터 시작하는 PCI 64비트 창 안에 배치합니다.
+  4 GiB BAR는 주소 공간이며 즉시 할당하는 VRAM 용량이 아닙니다. GPU 리소스의 요청 크기 합계는 최대 2 GiB로 제한합니다.
+  실제 Metal 메모리는 iPadOS 제한을 받으며 저장 공간 기반 게스트 RAM과 별개입니다.
+- **iOS DXMT는 DirectX 12를 제공하지 않습니다.** 이 드라이버의 Direct3D 9 경로는 D3D9On12를 사용하므로 현재 구성에서는 지원 대상으로 삼지 않습니다.
+  [UTM iOS DirectX 안내](https://docs.getutm.app/preferences/ios/)에도 DXMT의 DirectX 11 범위가 설명되어 있습니다.
+  Henge의 실제 Windows 부팅, 드라이버 설치 및 3D 렌더링은 아직 iPad에서 검증하지 못했습니다.
+
+### Windows에서 DirectX 사용 및 확인
+
+1. 새 IPA를 빌드·설치하고 **DirectX 11 acceleration (experimental)**을 켭니다. 기본값은 켜짐입니다.
+2. Windows 11 ARM64 설치를 마친 후 VM을 정지하고 **Attach DirectX driver CD**를 선택합니다.
+3. **Boot Windows with driver CD**로 부팅합니다. Windows의 CD 드라이브에서 관리자 PowerShell을 열어 다음 명령을 실행합니다.
+
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\Install-DirectX.ps1
+   ```
+
+4. Windows를 다시 시작합니다. 기존 VirtIO display-only 드라이버가 설치되어 있다면 먼저 제거해야 합니다.
+5. CD의 `Verify-DirectX.exe`를 실행합니다. VirtIO 어댑터를 선택하고 하드웨어 D3D11 장치를 만든 뒤,
+   실제 셰이더를 실행해 RGBA `(32, 191, 64, 255)` 픽셀을 읽어야 PASS입니다. 다른 GPU나 WARP로 성공을 대신하지 않습니다.
+   `dxdiag`의 디스플레이 탭에서도 VirtIO 3D 어댑터와 Direct3D 가속을 확인합니다.
+
+서명된 원본 드라이버의 INF/CAT/DLL은 수정하지 않습니다. 설치 스크립트는 Secure Boot나 test-signing 설정을 바꾸지 않습니다.
+드라이버 CD에는 검증 도구의 소스도 포함됩니다. 로컬 Windows에서는 `tools/build_windows_directx_probe.ps1`로 도구를 빌드할 수 있습니다.
+Mac에서 직접 빌드할 때 검증 EXE를 준비하지 않았다면 CD에는 소스와 `dxdiag` 안내가 포함됩니다. CI 빌드는 Windows 작업에서 EXE를 만들어 CD에 넣습니다.
 
 ## 빌드
 
@@ -62,7 +113,10 @@ tools/build_ios_restore.sh
 bash ios/scripts/fetch_windows_firmware.sh
 brew install autoconf automake libtool autoconf-archive pkg-config libtpms
 bash ios/scripts/build_windows_tpm.sh
-make test-windows-platform test-windows-boot test-windows-storage test-windows-tis test-windows-jit test-windows-tpm
+python3 -m venv build/directx-python
+build/directx-python/bin/pip install -r ios/scripts/windows_directx_requirements.txt
+build/directx-python/bin/python ios/scripts/fetch_windows_directx.py
+make test-windows-platform test-windows-boot test-windows-storage test-windows-tis test-windows-framebuffer test-windows-gpu test-windows-jit test-windows-tpm
 make ios-lib
 HENGE_ENTITLEMENTS=Henge/Henge.personal.entitlements ios/scripts/package_ipa.sh
 ```
@@ -70,6 +124,10 @@ HENGE_ENTITLEMENTS=Henge/Henge.personal.entitlements ios/scripts/package_ipa.sh
 `~/Desktop/HengeWindowsLab.ipa`가 생성됩니다. Mac이 없다면
 [GitHub Actions](https://github.com/jsuooo/HengeWindows/actions)의
 Build Henge Windows Lab IPA > Run workflow를 이용하세요.
+
+DirectX 준비 스크립트는 고정 SHA-256을 확인한 UTM v5.0.9-2의 iOS 프레임워크 6개만 추출합니다.
+QEMU 실행 엔진을 추가로 불러오지 않습니다. Neptune, DXMT, ANGLE, libepoxy와 Vulkan Loader의 고지 및 원본 소스 위치를 앱에 포함합니다.
+실제 다운로드/출력 파일의 해시는 `ios/deps/windows-directx/manifest.json`에 기록합니다.
 
 ## 실기기 진단 및 펌웨어 부팅 테스트
 
@@ -114,7 +172,7 @@ Windows 설치 성공, Windows가 보는 TPM/Secure Boot 상태, measured boot �
 
 Linux x86_64:
 ```sh
-make test-windows-platform test-windows-boot test-windows-storage test-windows-tis
+make test-windows-platform test-windows-boot test-windows-storage test-windows-tis test-windows-framebuffer test-windows-gpu
 gcc -std=gnu11 -Wall -Wextra -Werror -Icore -Ihost -Idevices -Iwindows -fsyntax-only \
   tests/test_windows_jit.c ios/Henge/Native/henge-windows.c
 ```
@@ -122,14 +180,21 @@ gcc -std=gnu11 -Wall -Wextra -Werror -Icore -Ihost -Idevices -Iwindows -fsyntax-
 플랫폼 테스트는 DTB 구조·메모리/장치 주소, firmware 검사, fw_cfg 및 진단 명령
 인코딩을 검사합니다. 부팅 장치 테스트는 ACPI 체크섬과 재배치, fw_cfg DMA/RAMFB
 범위 검증, CFI 변수 저장 및 물리/파일 기반 guest RAM을 확인합니다.
+RAM 테스트는 파일 용량 예약, close-on-exec, 256 MiB 경계의 내용 보존 및 구간별 writeback의 순환을 검사합니다.
+프레임버퍼 테스트는 두 픽셀 형식, 원본/대상 패딩, 버퍼 범위 및 정수 오버플로를 검사합니다.
+GPU 테스트는 실제 VirtIO/PCI 장치 코드에 테스트용 렌더러를 연결해 capset, 64비트 BAR, blob 매핑/중첩/경계,
+다른 스레드의 비동기 fence, GPU/CPU scanout, GDI용 3D 리소스, 커서, reset 및 해제를 검사합니다.
+이 프로토콜 테스트는 iPad GPU의 실제 셰이더 실행을 대신하지 않습니다. 실제 실행은 게스트의 `Verify-DirectX.exe`로 별도 확인해야 합니다.
 스토리지 테스트는 USB DVD-ROM의 SCSI READ/INQUIRY/상태와 NVMe 큐 생성, 읽기/쓰기/flush, 경계와 phase wrap을 검사합니다.
-ARM64 macOS에서 `make test-windows-uefi`는 실제 번들 UEFI가 GOP 프레임버퍼를 설정하는지 검사합니다.
+ARM64 macOS에서 `make test-windows-uefi`는 실제 번들 UEFI의 GOP 초기화와 공유 버퍼용 캡처,
+캡처 사이의 화면 모드 변경 거부를 검사합니다.
+CI는 같은 테스트를 디스크 기반 RAM 모드로도 실행해 Darwin의 저장 공간 예약과 작업 스레드 정지를 확인하도록 구성했습니다.
 이 스모크 테스트는 Windows 설치 완료를 의미하지 않으며 CI는 실패하는 경우에도 디버깅용 IPA를 빌드합니다.
 
 ## 다음 단계
 
 - 실제 EDK2의 GOP 초기화 후 Windows ARM64 설치와 부팅 검증, 장치 호환성 보완.
-- Windows용 NVMe/USB 저장 장치 호환성 보완, 가상 GPU와 WDDM 드라이버 구현.
+- Windows용 NVMe/USB 저장 장치 호환성과 DirectX 드라이버/Neptune/DXMT 통합의 iPad 실기 검증.
 - Windows SMP, TPM, Secure Boot 및 measured boot 실기 검증; 네트워크, 오디오, 스냅샷, 4 KiB TLB 성능 최적화.
 - Windows 11 라이선스 및 보안/하드웨어 요구사항을 갖춘 환경 검증.
 
@@ -138,6 +203,12 @@ ARM64 macOS에서 `make test-windows-uefi`는 실제 번들 UEFI가 GOP 프레�
 - `windows/virt_platform.c`: 범용 ARM 보드와 FDT, 진단 payload.
 - `windows/fw_cfg.c`, `windows/acpi.c`, `windows/pflash.c`: 펌웨어 부팅 장치.
 - `windows/ram_backing.c`: 물리/파일 매핑 guest RAM.
+- `windows/framebuffer.c`: 프레임 검증 및 재사용 Metal 버퍼로의 복사.
+- `devices/virtio_gpu.c`: 가상 GPU, blob aperture, capset, fence, scanout 및 커서.
+- `windows/gpu_backend.c`: Neptune/VirGL 렌더러와 DXMT/ANGLE 초기화 및 연결.
+- `ios/Henge/Native/henge-windows-metal.m`: 공유 GPU 리소스의 Metal 텍스처 수명 관리.
+- `ios/scripts/fetch_windows_directx.py`: 검증된 런타임 추출과 서명된 ARM64X 드라이버 CD 생성.
+- `tools/windows_directx_smoke.c`: Windows에서 실제 DirectX 셰이더와 readback을 확인하는 도구.
 - `ios/Henge/Native/henge-windows.c`: JIT 실행, 장치 연결 및 framebuffer.
 - `ios/Henge/WindowsMetalDisplay.swift`: Metal 렌더러 및 HID 입력.
 - `ios/Henge/WindowsLabView.swift`: 셋업 UI.

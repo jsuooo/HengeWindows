@@ -118,6 +118,20 @@ targets:
           ./tools/build_ios_restore.sh
         basedOnDependencyAnalysis: false
     postBuildScripts:
+      - name: Embed DirectX runtime
+        script: |
+          set -e
+          SOURCE="$SRCROOT/deps/windows-directx"
+          DESTINATION="$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH"
+          mkdir -p "$DESTINATION"
+          for NAME in virglrenderer.1 epoxy.0 vulkan.1 dxmt-native EGL GLESv2; do
+            test -s "$SOURCE/$NAME.framework/$NAME" || { echo "Run python3 ios/scripts/fetch_windows_directx.py before building." >&2; exit 1; }
+            ditto "$SOURCE/$NAME.framework" "$DESTINATION/$NAME.framework"
+            if [ -n "$EXPANDED_CODE_SIGN_IDENTITY" ] && [ "$CODE_SIGNING_ALLOWED" != "NO" ]; then
+              codesign --force --sign "$EXPANDED_CODE_SIGN_IDENTITY" --timestamp=none "$DESTINATION/$NAME.framework"
+            fi
+          done
+        basedOnDependencyAnalysis: false
       - name: Bundle the Mac helper
         # What runs inside macOS for the clipboard and shared folder (tools/henge-agent.m).
         script: |

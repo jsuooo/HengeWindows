@@ -42,15 +42,19 @@ static void num(Aml*a,const char*s,uint32_t v){named(a,s);integer(a,v);}
 static void buffer(Aml*a,const char*s,const uint8_t*b,size_t n){named(a,s);size_t p=pack(a,0x11);integer(a,(uint32_t)n);raw(a,b,n);endpack(a,p);}
 static size_t device(Aml*a,const char*s){byte(a,0x5b);size_t p=pack(a,0x82);name(a,s);return p;}
 static void pci(Aml*a){
-    size_t p=device(a,"PCI0");str(a,"_HID","PNP0A08");str(a,"_CID","PNP0A03");num(a,"_SEG",0);num(a,"_BBN",0);num(a,"_UID",0);
-    uint8_t r[44]={0};
+    size_t p=device(a,"PCI0");str(a,"_HID","PNP0A08");str(a,"_CID","PNP0A03");num(a,"_SEG",0);num(a,"_BBN",0);num(a,"_UID",0);num(a,"_CCA",1);
+    uint8_t r[90]={0};
     r[0]=0x88;le16(r+1,13);r[3]=2;r[4]=0x0c;le16(r+14,1); /* bus 0 */
     r[16]=0x87;le16(r+17,23);r[19]=0;r[20]=0x0c;r[21]=1;
     le32(r+26,(uint32_t)WIN_PCI_MMIO);le32(r+30,(uint32_t)(WIN_PCI_MMIO+WIN_PCI_MMIO_SIZE-1));
-    le32(r+38,(uint32_t)WIN_PCI_MMIO_SIZE);r[42]=0x79;
+    le32(r+38,(uint32_t)WIN_PCI_MMIO_SIZE);
+    /* 64-bit prefetchable window for the VirtIO GPU host-visible BAR. */
+    r[42]=0x8a;le16(r+43,43);r[45]=0;r[46]=0x0c;r[47]=0x07;
+    le64(r+56,WIN_PCI64_MMIO);le64(r+64,WIN_PCI64_MMIO+WIN_PCI64_MMIO_SIZE-1);
+    le64(r+80,WIN_PCI64_MMIO_SIZE);r[88]=0x79;
     buffer(a,"_CRS",r,sizeof r);
-    named(a,"_PRT");size_t routes=pack(a,0x12);byte(a,4);
-    for(unsigned slot=0;slot<4;slot++){size_t e=pack(a,0x12);byte(a,4);
+    named(a,"_PRT");size_t routes=pack(a,0x12);byte(a,8);
+    for(unsigned slot=0;slot<8;slot++){size_t e=pack(a,0x12);byte(a,4);
         integer(a,slot<<16|0xffff);integer(a,0);integer(a,0);integer(a,WIN_PCI_IRQ+slot);endpack(a,e);}
     endpack(a,routes);endpack(a,p);
 }

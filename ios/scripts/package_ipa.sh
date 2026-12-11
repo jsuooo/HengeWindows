@@ -14,6 +14,7 @@ OUT="${HENGE_IPA_OUT:-$HOME/Desktop/HengeWindowsLab.ipa}" # HENGE_IPA_OUT: somew
 [ -d "$IOS/deps/StikJIT.xcframework" ] || "$IOS/scripts/fetch_deps.sh"
 [ -s "$IOS/Henge/Resources/edk2-aarch64-code.fd" ] && [ -s "$IOS/Henge/Resources/edk2-arm-vars.fd" ] && [ -s "$IOS/Henge/Resources/edk2-licenses.txt" ] && [ -s "$IOS/Henge/Resources/edk2-secure-code.fd" ] && [ -s "$IOS/Henge/Resources/edk2-secure-vars.fd" ] && [ -s "$IOS/Henge/Resources/edk2-secure-license.txt" ] || bash "$IOS/scripts/fetch_windows_firmware.sh"
 [ -s "$IOS/deps/lib/libtpms.a" ] && [ -s "$IOS/deps/lib/libcrypto.a" ] || { echo "Build the TPM libraries first: bash ios/scripts/build_windows_tpm.sh" >&2; exit 1; }
+python3 "$IOS/scripts/fetch_windows_directx.py"
 cd "$IOS"
 xcodegen generate >/dev/null
 DD="$IOS/build/DerivedData"
@@ -31,7 +32,11 @@ grep -E "BUILD" "$DD.buildlog" || true
 APP="$DD/Build/Products/Release-iphoneos/Henge.app"
 rc=0
 for f in "$APP/edk2-aarch64-code.fd" "$APP/edk2-arm-vars.fd" "$APP/edk2-licenses.txt" "$APP/edk2-secure-code.fd" "$APP/edk2-secure-vars.fd" "$APP/edk2-secure-license.txt" "$APP/libtpms-license.txt" "$APP/openssl-license.txt" "$APP/Henge" "$APP/henge-jit.js" "$APP/PlugIns/HengeJITHelper.appex/HengeJITHelper" \
-         "$APP/Frameworks/StikJIT.framework/StikJIT" "$APP/Frameworks/StikJIT.framework/Info.plist"; do
+         "$APP/Frameworks/StikJIT.framework/StikJIT" "$APP/Frameworks/StikJIT.framework/Info.plist" \
+         "$APP/HengeDirectX-ARM64.iso" "$APP/Frameworks/dxmt-native.framework/dxmt-native" \
+         "$APP/Frameworks/virglrenderer.1.framework/virglrenderer.1" "$APP/Frameworks/epoxy.0.framework/epoxy.0" \
+         "$APP/Frameworks/vulkan.1.framework/vulkan.1" "$APP/Frameworks/EGL.framework/EGL" \
+         "$APP/Frameworks/GLESv2.framework/GLESv2"; do
     if [ -f "$f" ]; then printf "  ok       %s\n" "${f#$APP/}"; else echo "  MISSING  ${f#$APP/}" >&2; rc=1; fi
 done
 [ $rc -eq 0 ] || { echo "==> bundle is not installable; refusing to package" >&2; exit 1; }

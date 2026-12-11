@@ -28,11 +28,17 @@ on:
       - "ios/scripts/package_ipa.sh"
       - "ios/scripts/fetch_windows_firmware.sh"
       - "ios/scripts/build_windows_tpm.sh"
+      - "ios/scripts/fetch_windows_directx.py"
+      - "ios/scripts/windows_directx_requirements.txt"
+      - "third_party/neptune/**"
+      - "tools/windows_directx_smoke.c"
+      - "tools/build_windows_directx_probe.ps1"
       - "windows/**"
       - "devices/**"
       - "core/**"
       - "ios/Henge/Native/henge-windows.c"
       - "ios/Henge/Native/henge-windows.h"
+      - "ios/Henge/Native/henge-windows-metal.m"
       - "tests/test_windows*"
 
 env:
@@ -43,6 +49,30 @@ env:
   IOS_DEPS: ${{ github.workspace }}/Husk/build/ios-arm64/sysroot
 
 jobs:
+  windows-directx-probe:
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build guest DirectX shader/readback verification tool
+        shell: pwsh
+        run: ./tools/build_windows_directx_probe.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HengeWindowsLab-directx-probe-${{ github.sha }}
+          path: build/windows-directx/Verify-DirectX.exe
+          if-no-files-found: error
+
+  windows-portable:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate Windows board, storage, RAM writeback and framebuffer copies
+        run: make test-windows-platform test-windows-boot test-windows-storage test-windows-tis test-windows-framebuffer test-windows-gpu
+      - name: Check DirectX renderer C API
+        run: gcc -std=gnu11 -Wall -Wextra -Werror -DHENGE_GPU_BACKEND_TEST -Icore -Ihost -Idevices -Iwindows -fsyntax-only windows/gpu_backend.c
+
   uefi-smoke:
     # Independent of the much larger iOS dependency build; a genuine failure
     # should be visible while the debugging IPA still builds in parallel.
@@ -60,6 +90,8 @@ jobs:
           make test-windows-jit test-windows-tpm test-windows-uefi 2>&1 | tee uefi-boot.log
           state_dir="$(mktemp -d)"
           build/test_windows_uefi ios/Henge/Resources/edk2-secure-code.fd ios/Henge/Resources/edk2-secure-vars.fd 4 "$state_dir" 2>&1 | tee -a uefi-boot.log
+          # Exercise APFS reservation, the RAM worker and shutdown on Darwin.
+          build/test_windows_uefi ios/Henge/Resources/edk2-aarch64-code.fd ios/Henge/Resources/edk2-arm-vars.fd 1 "" 2 2>&1 | tee -a uefi-boot.log
       - name: Upload UEFI serial and runtime log
         if: always()
         uses: actions/upload-artifact@v4
@@ -69,6 +101,7 @@ jobs:
           if-no-files-found: ignore
 
   build:
+    needs: windows-directx-probe
     # Xcode 27 image (arm64, GA since Oct 2026). Plain `xcode-27` is a standard
     # runner, so it's free on public repos; `xcode-27-xlarge` is a paid larger
     # runner. Table: https://github.com/actions/runner-images#available-images
@@ -80,6 +113,12 @@ jobs:
         uses: actions/checkout@v4
         with:
           path: Henge
+
+      - name: Fetch guest DirectX verification tool
+        uses: actions/download-artifact@v4
+        with:
+          name: HengeWindowsLab-directx-probe-${{ github.sha }}
+          path: Henge/build/windows-directx
 
       # fetch_deps.sh copies prebuilt pieces out of a BUILT Husk checkout:
       # StikJIT.xcframework (vendored in Husk's repo, comes with checkout),
@@ -132,6 +171,13 @@ jobs:
         working-directory: Henge
         run: zsh ios/scripts/fetch_deps.sh
 
+      - name: Stage verified iOS DirectX runtime and signed ARM64X 3D driver
+        working-directory: Henge
+        run: |
+          python3 -m venv build/directx-python
+          build/directx-python/bin/pip install -r ios/scripts/windows_directx_requirements.txt
+          build/directx-python/bin/python ios/scripts/fetch_windows_directx.py
+
       - name: Build the restore stack (libirecovery, usbmuxd, idevicerestore)
         working-directory: Henge
         run: zsh tools/build_ios_restore.sh
@@ -142,7 +188,7 @@ jobs:
 
       - name: Validate the Windows platform and ARM64 JIT diagnostic
         working-directory: Henge
-        run: make test-windows-platform test-windows-boot test-windows-storage test-windows-tis test-windows-jit
+        run: make test-windows-platform test-windows-boot test-windows-storage test-windows-tis test-windows-framebuffer test-windows-gpu test-windows-jit
 
       - name: Build the iOS TPM 2.0 engine
         working-directory: Henge
