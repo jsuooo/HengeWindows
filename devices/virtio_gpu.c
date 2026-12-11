@@ -256,10 +256,13 @@ static uint32_t command(HvVirtioGpu*g,const uint8_t*p,size_t n,uint8_t*out,uint3
     }
     case 0x200:{
         NEED(96);if(!ctx||context(g,ctx)||a>64||!capset(g,b))return BAD_PARAMETER;
-        for(unsigned i=0;i<MAX_CTX;i++)if(!g->contexts[i]){
-            if(g->backend.context_create(g->backend.opaque,ctx,b,(const char*)p+32,a))return BAD;
-            g->contexts[i]=ctx;return OK;
-        }return OOM;
+        for(unsigned i=0;i<MAX_CTX;i++){
+            if(!g->contexts[i]){
+                if(g->backend.context_create(g->backend.opaque,ctx,b,(const char*)p+32,a))return BAD;
+                g->contexts[i]=ctx;return OK;
+            }
+        }
+        return OOM;
     }
     case 0x201:
         if(!context(g,ctx))return BAD_CONTEXT;
@@ -292,13 +295,16 @@ static uint32_t command(HvVirtioGpu*g,const uint8_t*p,size_t n,uint8_t*out,uint3
         NEED(72);if(!context(g,ctx))return BAD_CONTEXT;RES(u32(p+56));if(!r->blob)return BAD_RESOURCE;
         WinGpuBox box;memcpy(&box,p+24,sizeof box);
         if(g->backend.transfer(g->backend.opaque,r->id,ctx,op==0x206,u32(p+60),u32(p+64),u32(p+68),&box,u64(p+48)))return BAD;
-        if(op==0x206)for(uint32_t i=0;i<r->niov;i++){
-            /* Renderer writes can change guest code; notify all attached RAM pages. */
-            for(int j=0;j<g->vio.m->nram;j++){
-                HvRam*ram=&g->vio.m->ram[j];uintptr_t at=(uintptr_t)r->iov[i].iov_base,base=(uintptr_t)ram->host;
-                if(at>=base&&at-base<ram->size)hv_dma_written(g->vio.m,ram->pa+(at-base),r->iov[i].iov_len);
+        if(op==0x206){
+            for(uint32_t i=0;i<r->niov;i++){
+                /* Renderer writes can change guest code; notify all attached RAM pages. */
+                for(int j=0;j<g->vio.m->nram;j++){
+                    HvRam*ram=&g->vio.m->ram[j];uintptr_t at=(uintptr_t)r->iov[i].iov_base,base=(uintptr_t)ram->host;
+                    if(at>=base&&at-base<ram->size)hv_dma_written(g->vio.m,ram->pa+(at-base),r->iov[i].iov_len);
+                }
             }
-        }return OK;
+        }
+        return OK;
     }
     case 0x207:
         NEED(32);if(!context(g,ctx))return BAD_CONTEXT;

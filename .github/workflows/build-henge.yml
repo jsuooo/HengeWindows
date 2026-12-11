@@ -70,8 +70,13 @@ jobs:
       - uses: actions/checkout@v4
       - name: Validate Windows board, storage, RAM writeback and framebuffer copies
         run: make test-windows-platform test-windows-boot test-windows-storage test-windows-tis test-windows-framebuffer test-windows-gpu
+      - name: Validate portable Windows tests with Clang
+        run: make HOST_CC=clang B=build/clang test-windows-platform test-windows-boot test-windows-storage test-windows-tis test-windows-framebuffer test-windows-gpu
       - name: Check DirectX renderer C API
-        run: gcc -std=gnu11 -Wall -Wextra -Werror -DHENGE_GPU_BACKEND_TEST -Icore -Ihost -Idevices -Iwindows -fsyntax-only windows/gpu_backend.c
+        run: |
+          for COMPILER in gcc clang; do
+            "$COMPILER" -std=gnu11 -O2 -Wall -Wextra -Werror -DHENGE_GPU_BACKEND_TEST -Icore -Ihost -Idevices -Iwindows -fsyntax-only windows/gpu_backend.c
+          done
 
   uefi-smoke:
     # Independent of the much larger iOS dependency build; a genuine failure
