@@ -17,6 +17,13 @@ name: Build Henge Windows Lab IPA
 # themselves on main, so SDK fixes can be tested without a second manual dispatch.
 on:
   workflow_dispatch: {}
+  pull_request:
+    branches: [main]
+    paths:
+      - "ios/Henge/Windows*.swift"
+      - "devices/xhci.*"
+      - "tests/test_windows_input.c"
+      - ".github/workflows/build-henge.yml"
   push:
     branches: [main]
     paths:
@@ -244,3 +251,4 @@ jobs:
           name: HengeWindowsLab-tipa-${{ github.sha }}
           path: /Users/runner/Desktop/HengeWindowsLab.tipa
           if-no-files-found: error
+

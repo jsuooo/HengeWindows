@@ -42,6 +42,18 @@ struct WindowsMetalDisplay: UIViewRepresentable {
 
     final class InputView: MTKView {
         private static weak var activeInput: InputView?
+        private var keyEvents = 0
+        private var mouseEvents = 0
+        static var inputStatus: String {
+            guard let view = activeInput else { return "Input display not attached" }
+            let focus = view.acceptsInput ? "Captured" : "Tap Capture input"
+            let keyboard = view.keyboard == nil ? "UIKit fallback" : "Connected"
+            return "\(focus) • Keyboard: \(keyboard) • Mice: \(view.mice.count) • Keys: \(view.keyEvents) • Mouse: \(view.mouseEvents)"
+        }
+        static func captureInput() {
+            guard let view = activeInput, view.window != nil else { return }
+            _ = view.becomeFirstResponder()
+        }
         private var heldKeys = Set<UInt8>()
         private var mice: [GCMouse] = []
         private var keyboard: GCKeyboard?
@@ -64,24 +76,34 @@ struct WindowsMetalDisplay: UIViewRepresentable {
         }
         @objc private func handleGuestMouseClick(_ gesture: UITapGestureRecognizer) {
             _ = becomeFirstResponder()
+            mouseEvents += 1
             let button: UInt32 = gesture.numberOfTouchesRequired == 2 ? 2 : 1
             henge_windows_mouse(0, 0, buttons | button)
             henge_windows_mouse(0, 0, buttons)
         }
         @objc private func handleGuestMousePan(_ gesture: UIPanGestureRecognizer) {
             _ = becomeFirstResponder()
+            mouseEvents += 1
             let p = gesture.translation(in: self)
             gesture.setTranslation(.zero, in: self)
             let scale = max(contentScaleFactor, 1)
             henge_windows_mouse(Int32(max(-2048, min(2048, p.x * scale))),
                                 Int32(max(-2048, min(2048, p.y * scale))), buttons)
         }
+        override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+            // Mouse clicks are indirectPointer touches, excluded by the
+            // finger-only gestures. They must still be able to acquire focus.
+            _ = becomeFirstResponder()
+            super.touchesBegan(touches, with: event)
+        }
         override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-            guard keyboard?.keyboardInput == nil else { return }
+            // Some iPad keyboards are detected by GameController but still
+            // deliver keys through UIKit. key() deduplicates both routes.
             sendPresses(presses, pressed: true)
         }
         override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-            guard keyboard?.keyboardInput == nil else { return }
+            // Some iPad keyboards are detected by GameController but still
+            // deliver keys through UIKit. key() deduplicates both routes.
             sendPresses(presses, pressed: false)
         }
         private func sendPresses(_ presses: Set<UIPress>, pressed: Bool) {
@@ -126,7 +148,7 @@ struct WindowsMetalDisplay: UIViewRepresentable {
                 return
             }
             if pressed {
-                if heldKeys.insert(usage).inserted { henge_windows_key(usage, 1) }
+                if heldKeys.insert(usage).inserted { keyEvents += 1; henge_windows_key(usage, 1) }
             } else if heldKeys.remove(usage) != nil { henge_windows_key(usage, 0) }
         }
         private func startInput() {
@@ -183,6 +205,7 @@ struct WindowsMetalDisplay: UIViewRepresentable {
             mouse.handlerQueue = .main
             input.mouseMovedHandler = { [weak self] _, dx, dy in
                 guard let self, self.acceptsInput, dx.isFinite, dy.isFinite else { return }
+                self.mouseEvents += 1
                 self.restX += dx; self.restY -= dy
                 let x = self.restX.rounded(), y = self.restY.rounded()
                 self.restX -= x; self.restY -= y
@@ -203,6 +226,7 @@ struct WindowsMetalDisplay: UIViewRepresentable {
         }
         private func button(_ mask: UInt32, down: Bool) {
             guard acceptsInput else { return }
+            mouseEvents += 1
             if down { buttons |= mask } else { buttons &= ~mask }
             henge_windows_mouse(0, 0, buttons)
         }
@@ -376,3 +400,4 @@ struct WindowsMetalDisplay: UIViewRepresentable {
         }
     }
 }
+
