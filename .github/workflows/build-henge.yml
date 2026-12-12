@@ -96,10 +96,15 @@ jobs:
       - name: Boot real ArmVirtQemu to GOP
         run: |
           set -o pipefail
+          make build/test_mmu build/test_mem build/test_jit build/test_exc
+          build/test_mmu
+          build/test_mem
+          build/test_jit
+          build/test_exc
           make test-windows-jit test-windows-tpm test-windows-memory test-windows-uefi 2>&1 | tee uefi-boot.log
           state_dir="$(mktemp -d)"
           build/test_windows_uefi ios/Henge/Resources/edk2-secure-code.fd ios/Henge/Resources/edk2-secure-vars.fd 4 "$state_dir" 2>&1 | tee -a uefi-boot.log
-          HENGE_TEST_UEFI_INPUT=1 HV_XHCI_LOG=1 build/test_windows_uefi ios/Henge/Resources/edk2-secure-code.fd ios/Henge/Resources/edk2-secure-vars.fd 1 2>&1 | tee -a uefi-boot.log
+          HENGE_TEST_UEFI_INPUT=1 HV_XHCI_LOG=1 build/test_windows_uefi ios/Henge/Resources/edk2-secure-code.fd ios/Henge/Resources/edk2-secure-vars.fd 8 2>&1 | tee -a uefi-boot.log
           # Exercise APFS reservation, the RAM worker and shutdown on Darwin.
           build/test_windows_uefi ios/Henge/Resources/edk2-aarch64-code.fd ios/Henge/Resources/edk2-arm-vars.fd 1 "" 2 2>&1 | tee -a uefi-boot.log
       - name: Upload UEFI serial and runtime log

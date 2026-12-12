@@ -67,8 +67,6 @@ int main(int argc,char**argv){
                     (unsigned long long)info[0],(unsigned long long)info[1],
                     (unsigned long long)info[2],(unsigned long long)info[3]);
                 snapshot("uefi-before.ppm");
-                henge_windows_key(0x28,1);usleep(100000);henge_windows_key(0x28,0);
-                henge_windows_serial_input("\r",1);
             }
             sleep(1);
         }

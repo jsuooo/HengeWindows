@@ -165,6 +165,40 @@ int main(void) {
         failures++;
     }
 
+    /* Four compatible 4K pages may share a fast entry. Permission, physical
+       layout and attribute differences must keep them on separate walks. */
+    uint8_t *small_pages = aligned_alloc(16384, 16384);
+    if (!small_pages || hv_machine_add_ram(&m, 0x40000000, 16384, small_pages, 0)) return 1;
+    const uint64_t fast_va = 0x20000000, fast_pa = 0x40000000;
+    uint64_t *leaves[4];
+    for (unsigned i = 0; i < 4; i++)
+        leaves[i] = map(r4, 12, 39, fast_va + 4096 * i, 3, (fast_pa + 4096 * i) | PAGE | AF, 0);
+    hv_tlb_flush(&cpu);
+    HvTlbEntry *entry = hv_tlb_ent(&cpu, (fast_va >> HV_TLB_PAGE_BITS) & (HV_TLB_SIZE - 1), 1);
+    hv_mmu_access(&cpu, fast_va + 0x1234, HV_ACC_WRITE, 1, &pa);
+    checks++;
+    if (pa != fast_pa + 0x1234 || entry->write_tag != fast_va - HV_TLB_ADJ) {
+        printf("  FAIL compatible 4K pages did not fill a fast entry\n"); failures++;
+    }
+    hv_tlb_flush_va_page(&cpu, fast_va + 0x3000, -1);
+    checks++;
+    if (entry->write_tag != HV_TLB_INVALID) {
+        printf("  FAIL subpage invalidation retained a fast entry\n"); failures++;
+    }
+    const uint64_t variants[] = {AP(2), 0x10000, 1ull << 2, 1ull << 63};
+    for (unsigned i = 0; i < sizeof variants / sizeof variants[0]; i++) {
+        uint64_t saved = *leaves[3];
+        *leaves[3] = i == 3 ? 0 : saved | variants[i];
+        hv_tlb_flush(&cpu);
+        hv_mmu_access(&cpu, fast_va + 0x100, HV_ACC_READ, 1, &pa);
+        checks++;
+        if (entry->read_tag != HV_TLB_INVALID) {
+            printf("  FAIL incompatible 4K subpage %u entered the fast cache\n", i); failures++;
+        }
+        *leaves[3] = saved;
+    }
+    hv_tlb_flush(&cpu);
+
     /* 64 KB granule, 42-bit TTBR0 (levels 2-3): pages and 512 MB blocks. */
     uint64_t r6 = alloc_table();
     cpu.ttbr0_el1 = r6;

@@ -625,13 +625,31 @@ void hv_kva_hist_dump(FILE *f) {
         if (kva_fills[g]) fprintf(f, "kva gb %d fills %llu pages %llu\n", g, (unsigned long long)kva_fills[g], (unsigned long long)kva_pages_n[g]);
 }
 
-static void tlb_fill(HvCpu *cpu, uint64_t va, int el, const HvWalk *w) {
+/* A 4K guest mapping can use the 16K fast cache only when every subpage
+ * maps contiguous RAM with identical permissions and attributes. A TLBI of
+ * any subpage already invalidates the entire 16K entry. */
+static int cache_span_valid(HvCpu *cpu, uint64_t va, HvAccess acc, int el, const HvWalk *walk) {
+    if (walk->block_size >= PAGE_MASK + 1) return 1;
+    uint64_t base_va = va & ~PAGE_MASK;
+    uint64_t base_pa = walk->pa & ~PAGE_MASK;
+    if ((walk->pa & PAGE_MASK) != (va & PAGE_MASK)) return 0;
+    for (uint64_t offset = 0; offset <= PAGE_MASK; offset += walk->block_size) {
+        HvWalk part;
+        hv_mmu_walk(cpu, base_va + offset, acc, el, &part);
+        if (part.fsc || part.pa != base_pa + offset ||
+            part.r != walk->r || part.w != walk->w || part.x != walk->x || part.attr != walk->attr)
+            return 0;
+    }
+    return 1;
+}
+
+static void tlb_fill(HvCpu *cpu, uint64_t va, HvAccess acc, int el, const HvWalk *w) {
     if ((va >> 55) & 1) kva_note(va & ~(uint64_t)PAGE_MASK);
-    if (w->block_size < (1ull << HV_TLB_PAGE_BITS)) return; /* smaller guest pages: slow path only */
     HvRam *ram = ram_of(cpu->m, w->pa);
     if (!ram) return;
     uint64_t page_pa = w->pa & ~PAGE_MASK;
     if (page_pa < ram->pa || page_pa + PAGE_MASK + 1 - ram->pa > ram->size) return;
+    if (!cache_span_valid(cpu, va, acc, el, w)) return;
     uint64_t pg = (page_pa - ram->pa) >> HV_TLB_PAGE_BITS;
     uint64_t page_va = va & ~PAGE_MASK;
     int table = hv_tlb_table(cpu, el);
@@ -699,7 +717,7 @@ uint32_t hv_mmu_access(HvCpu *cpu, uint64_t va, HvAccess acc, int el, uint64_t *
     HvWalk w;
     walk_begin(cpu, va);
     hv_mmu_walk(cpu, va, acc, el, &w);
-    if (!w.fsc) tlb_fill(cpu, va, el, &w);
+    if (!w.fsc) tlb_fill(cpu, va, acc, el, &w);
     walk_end(cpu);
     if (w.fsc) return w.fsc;
     *pa = w.pa;
@@ -826,7 +844,7 @@ const uint32_t *hv_mmu_fetch(HvCpu *cpu, uint64_t va, uint64_t *pa, uint32_t *av
     cpu->m->stats.fetch_walks++;
     walk_begin(cpu, va);
     hv_mmu_walk(cpu, va, HV_ACC_EXEC, cpu->el, &w);
-    if (!w.fsc) tlb_fill(cpu, va, cpu->el, &w);
+    if (!w.fsc) tlb_fill(cpu, va, HV_ACC_EXEC, cpu->el, &w);
     walk_end(cpu);
     if (w.fsc) {
         hv_raise_abort(cpu, 1, va, w.fsc, 0, w.s1ptw, va);
@@ -865,7 +883,7 @@ int hv_tlb_refill(HvCpu *cpu, uint64_t va, uint32_t flags) {
     HvWalk w;
     walk_begin(cpu, va);
     hv_mmu_walk(cpu, va, write ? HV_ACC_WRITE : HV_ACC_READ, el, &w);
-    if (!w.fsc) tlb_fill(cpu, va, el, &w);
+    if (!w.fsc) tlb_fill(cpu, va, write ? HV_ACC_WRITE : HV_ACC_READ, el, &w);
     walk_end(cpu);
     if (w.fsc) return 1;
     HvTlbEntry *e = hv_tlb_ent(cpu, (va >> HV_TLB_PAGE_BITS) & (HV_TLB_SIZE - 1), table);
@@ -1015,7 +1033,7 @@ static void *ijc_resolve(HvCpu *cpu, uint64_t va, uint32_t flags) {
         HvWalk w;
         walk_begin(cpu, va);
         hv_mmu_walk(cpu, va, HV_ACC_EXEC, kernel ? 1 : 0, &w);
-        if (!w.fsc) tlb_fill(cpu, va, kernel ? 1 : 0, &w);
+        if (!w.fsc) tlb_fill(cpu, va, HV_ACC_EXEC, kernel ? 1 : 0, &w);
         walk_end(cpu);
         if (w.fsc || e->exec_tag != hv_exec_key(va & ~(uint64_t)PAGE_MASK, e->addend)) FAIL(2);
         if (m->stats_interval) m->stats.light_walks++;
