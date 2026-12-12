@@ -123,6 +123,10 @@ jobs:
         with:
           path: Henge
 
+      - name: Parse the Windows Swift sources
+        working-directory: Henge
+        run: swiftc -frontend -parse ios/Henge/Windows*.swift
+
       - name: Fetch guest DirectX verification tool
         uses: actions/download-artifact@v4
         with:
