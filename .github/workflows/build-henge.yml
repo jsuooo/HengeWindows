@@ -96,6 +96,7 @@ jobs:
       - name: Boot real ArmVirtQemu to GOP
         run: |
           set -o pipefail
+          ulimit -s 65520
           make build/test_mmu build/test_mem build/test_jit build/test_exc
           build/test_mmu
           build/test_mem
