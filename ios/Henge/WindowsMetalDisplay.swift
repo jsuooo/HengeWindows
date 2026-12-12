@@ -9,6 +9,7 @@ import GameController
 struct WindowsMetalDisplay: UIViewRepresentable {
     var preferredFramesPerSecond = 30
     var capturePointer = false
+    var focusRequest = 0
     private var refreshRate: Int {
         let requested = [15, 30, 60].contains(preferredFramesPerSecond) ? preferredFramesPerSecond : 30
         return ProcessInfo.processInfo.isLowPowerModeEnabled ? min(requested, 30) : requested
@@ -27,12 +28,14 @@ struct WindowsMetalDisplay: UIViewRepresentable {
         context.coordinator.configure(view)
         view.installInput()
         view.capturePointer = capturePointer
+        view.focusRequest = focusRequest
         return view
     }
     func updateUIView(_ view: InputView, context: Context) {
         context.coordinator.requestedFramesPerSecond = preferredFramesPerSecond
         view.preferredFramesPerSecond = refreshRate
         view.capturePointer = capturePointer
+        view.focusRequest = focusRequest
     }
     static func dismantleUIView(_ view: InputView, coordinator: Renderer) {
         view.isPaused = true
@@ -49,11 +52,17 @@ struct WindowsMetalDisplay: UIViewRepresentable {
         private var buttons: UInt32 = 0
         private var restX: Float = 0, restY: Float = 0, restWheel: Float = 0
         private var hoverPoint: CGPoint?
+        private var pointerInside = false
         private var guestFocused = false
         private var suppressEscapeUntilRelease = false
         var capturePointer = false {
             didSet {
                 if capturePointer != oldValue && Self.activeInput === self { updatePointerLock() }
+            }
+        }
+        var focusRequest = 0 {
+            didSet {
+                if focusRequest != oldValue { focusGuest() }
             }
         }
         override var canBecomeFirstResponder: Bool { true }
@@ -94,21 +103,25 @@ struct WindowsMetalDisplay: UIViewRepresentable {
             moveFromPan(gesture)
         }
         @objc private func handlePointerHover(_ gesture: UIHoverGestureRecognizer) {
-            guard mice.isEmpty, acceptsInput, buttons == 0,
-                  gesture.state == .began || gesture.state == .changed else {
+            let point = gesture.location(in: self)
+            pointerInside = (gesture.state == .began || gesture.state == .changed) && bounds.contains(point)
+            guard pointerInside, mice.isEmpty, acceptsInput, buttons == 0 else {
                 hoverPoint = nil
                 return
             }
-            let point = gesture.location(in: self)
             if let last = hoverPoint, gesture.state == .changed {
                 movePointer(x: point.x - last.x, y: point.y - last.y)
             }
             hoverPoint = point
         }
         @objc private func handlePointerClick(_ gesture: UITapGestureRecognizer) {
-            guard mice.isEmpty else { return }
+            let wasFocused = acceptsInput
             focusGuest()
-            click(gesture.buttonMaskRequired == .secondary ? 2 : 1)
+            // Raw mouse callbacks may have arrived while the guest was unfocused.
+            // UIKit's click still restores capture in that case.
+            if mice.isEmpty || !wasFocused {
+                click(gesture.buttonMaskRequired == .secondary ? 2 : 1)
+            }
         }
         @objc private func handlePointerDrag(_ gesture: UIPanGestureRecognizer) {
             guard mice.isEmpty else { return }
@@ -213,6 +226,7 @@ struct WindowsMetalDisplay: UIViewRepresentable {
         }
         private func blurGuest() {
             guestFocused = false
+            pointerInside = false
             releaseKeys()
             updatePointerLock()
         }
@@ -323,6 +337,7 @@ struct WindowsMetalDisplay: UIViewRepresentable {
             }
         }
         private func button(_ mask: UInt32, down: Bool) {
+            if down && !acceptsInput && pointerInside { focusGuest() }
             guard acceptsInput else { return }
             if down { buttons |= mask } else { buttons &= ~mask }
             henge_windows_mouse(0, 0, buttons)
