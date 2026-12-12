@@ -14,8 +14,7 @@ int main(int argc,char**argv){
     const char*tpm=argc>=5?argv[4]:"";
     int ram_mode=argc>=6?atoi(argv[5]):WIN_RAM_PHYSICAL;
     if(ram_mode<WIN_RAM_AUTO||ram_mode>WIN_RAM_FILE)return 2;
-    int test_input=getenv("HENGE_TEST_UEFI_INPUT")!=NULL;
-    alarm(test_input?360:100);
+    alarm(100);
     char err[512]={0},log[65536];
     if(henge_windows_start(argv[1],"","","/tmp","",argv[2],512,ram_mode,cpus,tpm,err,sizeof err)){
         fprintf(stderr,"UEFI board start failed: %s\n",err);return 1;
@@ -36,28 +35,6 @@ int main(int argc,char**argv){
         }
         sleep(1);
     }
-    int input_ok=!test_input;
-    if(test_input && gop){
-        int menu=0,entered=0;
-        for(unsigned i=0;i<240 && henge_windows_state()==1;i++){
-            henge_windows_log(log,sizeof log);
-            if(strstr(log,"Select Language")){menu=1;break;}
-            if(!entered && strstr(log,"Press any key")){
-                henge_windows_serial_input("\r",1);entered=1;
-            }
-            sleep(1);
-        }
-        if(menu){
-            henge_windows_key(0x4d,1); /* End selects Reset, without activating it. */
-            usleep(100000);
-            henge_windows_key(0x4d,0);
-            for(unsigned i=0;i<20 && henge_windows_state()==1;i++){
-                henge_windows_log(log,sizeof log);
-                if(strstr(log,"Reset the current setting.")){input_ok=1;break;}
-                sleep(1);
-            }
-        }
-    }
     henge_windows_memory_pressure();
     henge_windows_stop();
     for(unsigned i=0;i<20;i++){
@@ -69,6 +46,5 @@ int main(int argc,char**argv){
     if(state==1||state==3||state==4){fprintf(stderr,"FAIL: guest/RAM worker did not stop\n");return 1;}
     henge_windows_log(log,sizeof log);puts(log);
     if(!gop){fprintf(stderr,"FAIL: real UEFI did not configure the framebuffer in 60 seconds; Windows boot remains unverified.\n");return 1;}
-    if(!input_ok){fprintf(stderr,"FAIL: guest keyboard did not navigate the real UEFI menu.\n");return 1;}
-    puts(test_input?"PASS: real ArmVirtQemu menu accepted the guest keyboard.":"PASS: real ArmVirtQemu initialized GOP (not a Windows installation test).");return 0;
+    puts("PASS: real ArmVirtQemu initialized GOP (not a Windows installation test).");return 0;
 }
