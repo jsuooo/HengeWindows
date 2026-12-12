@@ -404,6 +404,23 @@ size_t henge_windows_log(char *out,size_t capacity){
     pthread_mutex_unlock(&log_lock);return n;
 }
 
+#ifdef HENGE_WINDOWS_HOST_TEST
+void henge_windows_test_input_info(uint64_t info[4]){
+    memset(info,0,4*sizeof *info);
+    pthread_mutex_lock(&lock);
+    if(active && state==1){
+        hv_dev_lock(&active->m);
+        HvXhci*x=active->usb;
+        for(unsigned slot=1;slot<=HV_XHCI_SLOTS;slot++){
+            if(x->slots[slot].dev==0 && x->slots[slot].configured)info[0]++;
+            if(x->slots[slot].dev==0 && x->slots[slot].ep_running[3])info[1]++;
+        }
+        info[2]=x->delivered;info[3]=x->tp_delivered;
+        hv_dev_unlock(&active->m);
+    }
+    pthread_mutex_unlock(&lock);
+}
+#endif
 void henge_windows_key(uint8_t usage,int down){
     if(state!=1)return;
     pthread_mutex_lock(&lock);if(active&&state==1)hv_xhci_key(active->usb,usage,down);pthread_mutex_unlock(&lock);

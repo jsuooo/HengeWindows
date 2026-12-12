@@ -18,7 +18,7 @@ name: Build Henge Windows Lab IPA
 on:
   workflow_dispatch: {}
   push:
-    branches: [main]
+    branches: [main, codex/uefi-input-diagnostics]
     paths:
       - ".github/workflows/build-henge.yml"
       - "Makefile"
@@ -99,7 +99,7 @@ jobs:
           make test-windows-jit test-windows-tpm test-windows-memory test-windows-uefi 2>&1 | tee uefi-boot.log
           state_dir="$(mktemp -d)"
           build/test_windows_uefi ios/Henge/Resources/edk2-secure-code.fd ios/Henge/Resources/edk2-secure-vars.fd 4 "$state_dir" 2>&1 | tee -a uefi-boot.log
-          HENGE_TEST_UEFI_INPUT=1 HV_XHCI_LOG=1 build/test_windows_uefi ios/Henge/Resources/edk2-secure-code.fd ios/Henge/Resources/edk2-secure-vars.fd 8 2>&1 | tee -a uefi-boot.log
+          HENGE_TEST_UEFI_INPUT=1 HV_XHCI_LOG=1 build/test_windows_uefi ios/Henge/Resources/edk2-secure-code.fd ios/Henge/Resources/edk2-secure-vars.fd 1 2>&1 | tee -a uefi-boot.log
           # Exercise APFS reservation, the RAM worker and shutdown on Darwin.
           build/test_windows_uefi ios/Henge/Resources/edk2-aarch64-code.fd ios/Henge/Resources/edk2-arm-vars.fd 1 "" 2 2>&1 | tee -a uefi-boot.log
       - name: Upload UEFI serial and runtime log
@@ -107,10 +107,13 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: HengeWindowsLab-uefi-log-${{ github.sha }}
-          path: uefi-boot.log
+          path: |
+            uefi-boot.log
+            uefi-*.ppm
           if-no-files-found: ignore
 
   build:
+    if: github.ref == 'refs/heads/main'
     needs: windows-directx-probe
     # Xcode 27 image (arm64, GA since Oct 2026). Plain `xcode-27` is a standard
     # runner, so it's free on public repos; `xcode-27-xlarge` is a paid larger

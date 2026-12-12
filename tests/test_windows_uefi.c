@@ -8,6 +8,22 @@
 #include <unistd.h>
 #include <stdint.h>
 #include <string.h>
+static void snapshot(const char*path){
+    uint32_t w,h,fourcc;
+    uint8_t*p=henge_windows_frame_copy(&w,&h,&fourcc);
+    if(!p)return;
+    FILE*f=fopen(path,"wb");
+    if(f){
+        fprintf(f,"P6\n%u %u\n255\n",w,h);
+        for(uint64_t pixel=0;pixel<(uint64_t)w*h;pixel++){
+            uint8_t*b=p+pixel*4;
+            uint8_t rgb[]={b[fourcc==WIN_RAMFB_XRGB?2:0],b[1],b[fourcc==WIN_RAMFB_XRGB?0:2]};
+            fwrite(rgb,1,3,f);
+        }
+        fclose(f);
+    }
+    henge_windows_free_frame(p);
+}
 int main(int argc,char**argv){
     if(argc<3||argc>6)return 2;
     unsigned cpus=argc>=4?(unsigned)atoi(argv[3]):1;
@@ -17,7 +33,7 @@ int main(int argc,char**argv){
     int test_input=getenv("HENGE_TEST_UEFI_INPUT")!=NULL;
     alarm(test_input?360:100);
     char err[512]={0},log[65536];
-    if(henge_windows_start(argv[1],"","","/tmp","",argv[2],512,ram_mode,cpus,tpm,err,sizeof err)){
+    if(henge_windows_start(argv[1],"","","/tmp","",argv[2],test_input?4096:512,ram_mode,cpus,tpm,err,sizeof err)){
         fprintf(stderr,"UEFI board start failed: %s\n",err);return 1;
     }
     int gop=0;
@@ -45,6 +61,15 @@ int main(int argc,char**argv){
             if(!entered && strstr(log,"Press any key")){
                 henge_windows_serial_input("\r",1);entered=1;
             }
+            if(i && i%20==0){
+                uint64_t info[4];henge_windows_test_input_info(info);
+                fprintf(stderr,"UEFI input at %u seconds: configured %llu running %llu delivered %llu mouse %llu\n",i,
+                    (unsigned long long)info[0],(unsigned long long)info[1],
+                    (unsigned long long)info[2],(unsigned long long)info[3]);
+                snapshot("uefi-before.ppm");
+                henge_windows_key(0x28,1);usleep(100000);henge_windows_key(0x28,0);
+                henge_windows_serial_input("\r",1);
+            }
             sleep(1);
         }
         if(menu){
@@ -58,6 +83,7 @@ int main(int argc,char**argv){
             }
         }
     }
+    if(test_input)snapshot("uefi-after.ppm");
     henge_windows_memory_pressure();
     henge_windows_stop();
     for(unsigned i=0;i<20;i++){

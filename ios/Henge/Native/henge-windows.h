@@ -29,4 +29,7 @@ size_t henge_windows_serial_input(const char *data,size_t length);
 /* 0 idle, 1 running, 2 finished, 3 stopping, 4 preparing. Nonblocking. */
 int henge_windows_state(void);
 size_t henge_windows_log(char *out,size_t capacity);
+#ifdef HENGE_WINDOWS_HOST_TEST
+void henge_windows_test_input_info(uint64_t info[4]);
+#endif
 #endif
