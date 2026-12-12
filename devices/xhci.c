@@ -639,6 +639,7 @@ static void run_ep_in(HvXhci *x, int slot) {
             enum HidTdResult result = run_hid_td(x, slot, dci, report, length);
             if (result == HID_TD_WAIT) break;
             if (result == HID_TD_DELIVERED) {
+                if (xlog()) fprintf(stderr, "xhci: delivered HID device %d slot %d endpoint %d\n", s->dev, slot, dci);
                 (*head)++;
                 if (s->dev == 0) x->delivered++;
                 else x->tp_delivered++;
@@ -1095,6 +1096,7 @@ static void bar_write(HvPciDev *d, int bar, uint64_t off, uint64_t v, unsigned s
 
 void hv_xhci_key(HvXhci *x, uint8_t usage, int down) {
     if (!x || !usage) return;
+    if (xlog()) fprintf(stderr, "xhci: host key usage %02x down %d\n", usage, down);
     pthread_mutex_lock(&x->mu);
     uint8_t *s = x->state;
     if (usage >= 0xe0 && usage <= 0xe7) { /* modifiers live in byte 0 */

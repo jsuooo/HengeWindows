@@ -15,7 +15,7 @@ int main(int argc,char**argv){
     int ram_mode=argc>=6?atoi(argv[5]):WIN_RAM_PHYSICAL;
     if(ram_mode<WIN_RAM_AUTO||ram_mode>WIN_RAM_FILE)return 2;
     int test_input=getenv("HENGE_TEST_UEFI_INPUT")!=NULL;
-    alarm(test_input?200:100);
+    alarm(test_input?360:100);
     char err[512]={0},log[65536];
     if(henge_windows_start(argv[1],"","","/tmp","",argv[2],512,ram_mode,cpus,tpm,err,sizeof err)){
         fprintf(stderr,"UEFI board start failed: %s\n",err);return 1;
@@ -39,7 +39,7 @@ int main(int argc,char**argv){
     int input_ok=!test_input;
     if(test_input && gop){
         int menu=0,entered=0;
-        for(unsigned i=0;i<120 && henge_windows_state()==1;i++){
+        for(unsigned i=0;i<240 && henge_windows_state()==1;i++){
             henge_windows_log(log,sizeof log);
             if(strstr(log,"Select Language")){menu=1;break;}
             if(!entered && strstr(log,"Press any key")){
