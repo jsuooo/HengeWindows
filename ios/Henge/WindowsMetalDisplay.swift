@@ -48,7 +48,14 @@ struct WindowsMetalDisplay: UIViewRepresentable {
         private var observers: [NSObjectProtocol] = []
         private var buttons: UInt32 = 0
         private var restX: Float = 0, restY: Float = 0, restWheel: Float = 0
-        var capturePointer = false
+        private var hoverPoint: CGPoint?
+        private var guestFocused = false
+        private var suppressEscapeUntilRelease = false
+        var capturePointer = false {
+            didSet {
+                if capturePointer != oldValue && Self.activeInput === self { updatePointerLock() }
+            }
+        }
         override var canBecomeFirstResponder: Bool { true }
         func installInput() {
             let tap = UITapGestureRecognizer(target: self, action: #selector(handleGuestMouseClick(_:)))
@@ -61,27 +68,106 @@ struct WindowsMetalDisplay: UIViewRepresentable {
                 gesture.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
             }
             addGestureRecognizer(tap); addGestureRecognizer(right); addGestureRecognizer(pan)
+
+            let pointerType = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
+            let hover = UIHoverGestureRecognizer(target: self, action: #selector(handlePointerHover(_:)))
+            let drag = UIPanGestureRecognizer(target: self, action: #selector(handlePointerDrag(_:)))
+            drag.maximumNumberOfTouches = 1
+            let click = UITapGestureRecognizer(target: self, action: #selector(handlePointerClick(_:)))
+            let secondary = UITapGestureRecognizer(target: self, action: #selector(handlePointerClick(_:)))
+            secondary.buttonMaskRequired = .secondary
+            for gesture in [hover, drag, click, secondary] as [UIGestureRecognizer] {
+                gesture.allowedTouchTypes = pointerType
+                addGestureRecognizer(gesture)
+            }
+            let scroll = UIPanGestureRecognizer(target: self, action: #selector(handlePointerScroll(_:)))
+            scroll.allowedScrollTypesMask = .all
+            scroll.allowedTouchTypes = []
+            addGestureRecognizer(scroll)
         }
         @objc private func handleGuestMouseClick(_ gesture: UITapGestureRecognizer) {
-            _ = becomeFirstResponder()
-            let button: UInt32 = gesture.numberOfTouchesRequired == 2 ? 2 : 1
-            henge_windows_mouse(0, 0, buttons | button)
-            henge_windows_mouse(0, 0, buttons)
+            focusGuest()
+            click(gesture.numberOfTouchesRequired == 2 ? 2 : 1)
         }
         @objc private func handleGuestMousePan(_ gesture: UIPanGestureRecognizer) {
-            _ = becomeFirstResponder()
-            let p = gesture.translation(in: self)
+            if gesture.state == .began { focusGuest() }
+            moveFromPan(gesture)
+        }
+        @objc private func handlePointerHover(_ gesture: UIHoverGestureRecognizer) {
+            guard mice.isEmpty, acceptsInput, buttons == 0,
+                  gesture.state == .began || gesture.state == .changed else {
+                hoverPoint = nil
+                return
+            }
+            let point = gesture.location(in: self)
+            if let last = hoverPoint, gesture.state == .changed {
+                movePointer(x: point.x - last.x, y: point.y - last.y)
+            }
+            hoverPoint = point
+        }
+        @objc private func handlePointerClick(_ gesture: UITapGestureRecognizer) {
+            guard mice.isEmpty else { return }
+            focusGuest()
+            click(gesture.buttonMaskRequired == .secondary ? 2 : 1)
+        }
+        @objc private func handlePointerDrag(_ gesture: UIPanGestureRecognizer) {
+            guard mice.isEmpty else { return }
+            switch gesture.state {
+            case .began:
+                focusGuest()
+                hoverPoint = nil
+                button(1, down: true)
+                moveFromPan(gesture)
+            case .changed:
+                moveFromPan(gesture)
+            case .ended, .cancelled, .failed:
+                button(1, down: false)
+            default: break
+            }
+        }
+        @objc private func handlePointerScroll(_ gesture: UIPanGestureRecognizer) {
+            guard mice.isEmpty, acceptsInput else { return }
+            scrollWheel(Float(gesture.translation(in: self).y) / 10)
             gesture.setTranslation(.zero, in: self)
+        }
+        private func click(_ mask: UInt32) {
+            guard acceptsInput else { return }
+            henge_windows_mouse(0, 0, buttons | mask)
+            henge_windows_mouse(0, 0, buttons)
+        }
+        private func moveFromPan(_ gesture: UIPanGestureRecognizer) {
+            let translation = gesture.translation(in: self)
+            gesture.setTranslation(.zero, in: self)
+            movePointer(x: translation.x, y: translation.y)
+        }
+        private func movePointer(x: CGFloat, y: CGFloat) {
+            guard acceptsInput else { return }
             let scale = max(contentScaleFactor, 1)
-            henge_windows_mouse(Int32(max(-2048, min(2048, p.x * scale))),
-                                Int32(max(-2048, min(2048, p.y * scale))), buttons)
+            moveMouse(dx: Float(x * scale), dy: Float(y * scale))
+        }
+        private func moveMouse(dx: Float, dy: Float) {
+            guard acceptsInput, dx.isFinite, dy.isFinite else { return }
+            restX += dx
+            restY += dy
+            let x = restX.rounded(), y = restY.rounded()
+            restX -= x
+            restY -= y
+            if x != 0 || y != 0 {
+                henge_windows_mouse(Int32(max(-2048, min(2048, x))),
+                                    Int32(max(-2048, min(2048, y))), buttons)
+            }
+        }
+        private func scrollWheel(_ motion: Float) {
+            guard acceptsInput, motion.isFinite else { return }
+            restWheel += motion
+            let ticks = max(-127, min(127, restWheel.rounded()))
+            restWheel -= ticks
+            if ticks != 0 { henge_windows_mouse_wheel(Int32(ticks), buttons) }
         }
         override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-            guard keyboard?.keyboardInput == nil else { return }
             sendPresses(presses, pressed: true)
         }
         override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-            guard keyboard?.keyboardInput == nil else { return }
             sendPresses(presses, pressed: false)
         }
         private func sendPresses(_ presses: Set<UIPress>, pressed: Bool) {
@@ -103,26 +189,50 @@ struct WindowsMetalDisplay: UIViewRepresentable {
             if window == nil { stopInput() } else { startInput() }
         }
         override func resignFirstResponder() -> Bool {
-            if Self.activeInput === self {
-                releaseKeys()
-                PointerLock.set(false)
+            let wasFirstResponder = isFirstResponder
+            let resigned = super.resignFirstResponder()
+            if resigned && wasFirstResponder && Self.activeInput === self {
+                if acceptsInput { blurGuest() }
+                else { releaseKeys() }
             }
-            return super.resignFirstResponder()
-        }
-        override func becomeFirstResponder() -> Bool {
-            let focused = super.becomeFirstResponder()
-            if focused { PointerLock.set(capturePointer) }
-            return focused
+            return resigned
         }
         private var acceptsInput: Bool {
-            Self.activeInput === self && isFirstResponder && UIApplication.shared.applicationState == .active
+            Self.activeInput === self && guestFocused && window?.isKeyWindow == true
+                && UIApplication.shared.applicationState == .active
+        }
+        private func focusGuest() {
+            guard Self.activeInput === self else { return }
+            guestFocused = true
+            restoreGuestFocus()
+        }
+        private func restoreGuestFocus() {
+            guard acceptsInput else { return }
+            if !isFirstResponder { _ = becomeFirstResponder() }
+            updatePointerLock()
+        }
+        private func blurGuest() {
+            guestFocused = false
+            releaseKeys()
+            updatePointerLock()
+        }
+        private func updatePointerLock() {
+            PointerLock.set(capturePointer && acceptsInput && !mice.isEmpty)
         }
         private func key(_ usage: UInt8, pressed: Bool) {
+            // UIKit and GameController may both report Escape. Keep it out of
+            // the guest until it is released, even if capture is reacquired.
+            if usage == 0x29 && suppressEscapeUntilRelease {
+                if !pressed { suppressEscapeUntilRelease = false }
+                return
+            }
             guard acceptsInput else { return }
             if pressed && usage == 0x29 &&
                 (heldKeys.contains(0xe0) || heldKeys.contains(0xe4)) &&
                 (heldKeys.contains(0xe2) || heldKeys.contains(0xe6)) {
-                _ = resignFirstResponder() // Ctrl+Alt+Esc releases capture.
+                suppressEscapeUntilRelease = true
+                blurGuest()
+                // Keep the UIKit responder so it can deliver Escape's key-up.
                 return
             }
             if pressed {
@@ -144,29 +254,46 @@ struct WindowsMetalDisplay: UIViewRepresentable {
                 self.clearMouse(mouse)
                 self.mice.removeAll { $0 === mouse }
                 self.releaseKeys()
+                self.updatePointerLock()
             })
             for notification in [NSNotification.Name.GCKeyboardDidConnect, .GCKeyboardDidDisconnect] {
                 observers.append(center.addObserver(forName: notification, object: nil, queue: .main) { [weak self] _ in
-                    self?.releaseKeys(); self?.attachKeyboard()
+                    self?.releaseKeys()
+                    self?.suppressEscapeUntilRelease = false
+                    self?.attachKeyboard()
                 })
             }
             observers.append(center.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
-                self?.releaseKeys(); PointerLock.set(false)
+                self?.releaseKeys()
+                self?.suppressEscapeUntilRelease = false
+                PointerLock.set(false)
             })
             observers.append(center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-                if let self, self.isFirstResponder { PointerLock.set(self.capturePointer) }
+                self?.restoreGuestFocus()
             })
-            _ = becomeFirstResponder()
+            observers.append(center.addObserver(forName: UIWindow.didBecomeKeyNotification, object: nil, queue: .main) { [weak self] note in
+                guard let self, let window = note.object as? UIWindow, window === self.window else { return }
+                self.restoreGuestFocus()
+            })
+            observers.append(center.addObserver(forName: UIWindow.didResignKeyNotification, object: nil, queue: .main) { [weak self] note in
+                guard let self, let window = note.object as? UIWindow, window === self.window else { return }
+                self.releaseKeys()
+                PointerLock.set(false)
+            })
+            // SwiftUI can attach the view before the presentation can accept
+            // a first responder. Raw device events have their own focus gate.
+            focusGuest()
+            DispatchQueue.main.async { [weak self] in self?.restoreGuestFocus() }
         }
         func stopInput() {
             guard Self.activeInput === self else { return }
-            releaseKeys()
-            PointerLock.set(false)
+            blurGuest()
             observers.forEach(NotificationCenter.default.removeObserver)
             observers.removeAll()
             mice.forEach(clearMouse); mice.removeAll()
             keyboard?.keyboardInput?.keyChangedHandler = nil
             keyboard = nil
+            suppressEscapeUntilRelease = false
             Self.activeInput = nil
         }
         private func attachKeyboard() {
@@ -179,14 +306,12 @@ struct WindowsMetalDisplay: UIViewRepresentable {
         }
         private func attachMouse(_ mouse: GCMouse) {
             guard let input = mouse.mouseInput, !mice.contains(where: { $0 === mouse }) else { return }
+            if mice.isEmpty && acceptsInput { releaseKeys() }
             mice.append(mouse)
+            if acceptsInput { updatePointerLock() }
             mouse.handlerQueue = .main
             input.mouseMovedHandler = { [weak self] _, dx, dy in
-                guard let self, self.acceptsInput, dx.isFinite, dy.isFinite else { return }
-                self.restX += dx; self.restY -= dy
-                let x = self.restX.rounded(), y = self.restY.rounded()
-                self.restX -= x; self.restY -= y
-                henge_windows_mouse(Int32(max(-2048, min(2048, x))), Int32(max(-2048, min(2048, y))), self.buttons)
+                self?.moveMouse(dx: dx, dy: -dy)
             }
             input.leftButton.pressedChangedHandler = { [weak self] _, _, down in self?.button(1, down: down) }
             input.rightButton?.pressedChangedHandler = { [weak self] _, _, down in self?.button(2, down: down) }
@@ -194,11 +319,7 @@ struct WindowsMetalDisplay: UIViewRepresentable {
             // On iPadOS raw vertical wheel motion is on the first axis,
             // positive downward. USB HID wheel units are positive upward.
             input.scroll.xAxis.valueChangedHandler = { [weak self] _, vertical in
-                guard let self, self.acceptsInput, vertical.isFinite else { return }
-                self.restWheel -= vertical
-                let ticks = max(-127, min(127, self.restWheel.rounded()))
-                self.restWheel -= ticks
-                if ticks != 0 { henge_windows_mouse_wheel(Int32(ticks), self.buttons) }
+                self?.scrollWheel(-vertical)
             }
         }
         private func button(_ mask: UInt32, down: Bool) {
@@ -217,6 +338,7 @@ struct WindowsMetalDisplay: UIViewRepresentable {
             for usage in heldKeys { henge_windows_key(usage, 0) }
             heldKeys.removeAll()
             buttons = 0
+            hoverPoint = nil
             restX = 0; restY = 0; restWheel = 0
             henge_windows_mouse(0, 0, 0)
         }

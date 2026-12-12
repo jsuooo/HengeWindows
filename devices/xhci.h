@@ -92,8 +92,10 @@ typedef struct HvXhci {
 } HvXhci;
 
 HvXhci *hv_xhci_create(HvMachine *m, HvPcie *bus);
-/* Any thread: a key went down or up (HID usage page 7 usage, e.g. 4 = A; 0xe0-0xe7 are modifiers). */
+/* Board setup, before the guest starts. */
+void hv_xhci_attach_mouse(HvXhci *x);
 void hv_xhci_attach_cdrom(HvXhci *x, HvDisk *disk);
+/* Any thread: a key went down or up (HID usage page 7 usage, e.g. 4 = A; 0xe0-0xe7 are modifiers). */
 void hv_xhci_key(HvXhci *x, uint8_t usage, int down);
 void hv_xhci_mouse(HvXhci *x,int dx,int dy,unsigned buttons);
 void hv_xhci_mouse_wheel(HvXhci *x,int dx,int dy,int wheel,unsigned buttons);

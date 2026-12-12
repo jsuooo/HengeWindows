@@ -335,7 +335,7 @@ int henge_windows_start(const char *firmware,const char *disk,const char *target
     }
     b->usb=hv_xhci_create(&b->m,b->pcie);
     if(!b->usb){why="Cannot create USB controller.";goto fail;}
-    b->usb->generic_mouse=1;
+    hv_xhci_attach_mouse(b->usb);
     if(iso_media)hv_xhci_attach_cdrom(b->usb,&b->disk);
     if(graphics_enabled){
         WinGpuBackend backend;

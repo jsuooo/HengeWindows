@@ -43,7 +43,7 @@ enum { CC_SUCCESS = 1, CC_TRB_ERROR = 5, CC_STALL = 6, CC_SLOTS_FULL = 9, CC_SLO
 #define PORT_CEC (1u << 23)
 #define PORT_CHANGES (PORT_CSC | PORT_PEC | PORT_WRC | PORT_OCC | PORT_PRC | PORT_PLC | PORT_CEC)
 #define SPEED_FULL 1
-#define SPEED_HIGH 2
+#define SPEED_HIGH 3
 
 /* ---- the devices' descriptors ---- */
 
@@ -224,9 +224,15 @@ static void cmd_completion(HvXhci *x, uint64_t trb_pa, int cc, int slot) {
     event(x, trb_pa, (uint32_t)cc << 24, TRB_CMD_COMPLETION << 10 | (uint32_t)slot << 24);
 }
 
+static void transfer_event_to(HvXhci *x, uint32_t trb_status, uint64_t param,
+                              int cc, uint32_t length, int slot, int dci, int event_data) {
+    uint32_t control = TRB_TRANSFER_EVENT << 10 | (uint32_t)dci << 16 | (uint32_t)slot << 24;
+    if (event_data) control |= 1u << 2;
+    event_to(x, (int)(trb_status >> 22), param, (uint32_t)cc << 24 | (length & 0xffffff), control);
+}
+
 static void transfer_event(HvXhci *x, uint64_t trb_pa, int cc, uint32_t residual, int slot, int dci) {
-    uint32_t dw2 = rd32(x, trb_pa + 8); /* each transfer TRB names its interrupter (bits 31:22) */
-    event_to(x, (int)(dw2 >> 22), trb_pa, (uint32_t)cc << 24 | (residual & 0xffffff), TRB_TRANSFER_EVENT << 10 | (uint32_t)dci << 16 | (uint32_t)slot << 24);
+    transfer_event_to(x, rd32(x, trb_pa + 8), trb_pa, cc, residual, slot, dci, 0);
 }
 
 /* ---- rings ---- */
@@ -398,9 +404,19 @@ static int control(HvXhci *x, int slot, const uint8_t setup[8], uint8_t *out, in
         src = tmp, len = 1;
     } else if(d==&cd_dev && (type&0x60)==0x20){return -1;
     } else if (type == 0xa1 && req == 1) { /* GET_REPORT: wValue is (type << 8) | report ID */
-        if (x->slots[slot].dev == 0) src = x->state, len = 8;
-        else if(x->generic_mouse){tmp[0]=x->mouse_buttons;tmp[1]=tmp[2]=tmp[3]=0;src=tmp;len=x->mouse_protocol?4:3;}
-        else {
+        if (x->slots[slot].dev == 0) {
+            pthread_mutex_lock(&x->mu);
+            memcpy(tmp, x->state, sizeof x->state);
+            pthread_mutex_unlock(&x->mu);
+            src = tmp; len = sizeof x->state;
+        } else if (x->generic_mouse) {
+            pthread_mutex_lock(&x->mu);
+            tmp[0] = x->mouse_buttons;
+            tmp[1] = tmp[2] = tmp[3] = 0;
+            len = x->mouse_protocol ? 4 : 3;
+            pthread_mutex_unlock(&x->mu);
+            src = tmp;
+        } else {
             int rtype = value >> 8, rid = value & 0xff;
             if (rtype == 3) { /* feature: the sensor-configuration registers */
                 if (rid == 0x01) { /* the header for the register just selected */
@@ -464,7 +480,8 @@ static void run_ep0(HvXhci *x, int slot) {
     uint32_t trb[4];
     uint64_t at;
     uint8_t setup[8], reply[256];
-    int reply_len = 0, stalled = 0;
+    int reply_len = 0;
+    uint32_t data_done = 0;
     while (ring_peek(x, r, trb, &at)) {
         int type = (trb[3] >> 10) & 0x3f;
         int ioc = (trb[3] >> 5) & 1;
@@ -472,9 +489,9 @@ static void run_ep0(HvXhci *x, int slot) {
             memcpy(setup, trb, 8);
             uint16_t wlen = (uint16_t)(setup[6] | setup[7] << 8);
             reply_len = control(x, slot, setup, reply, wlen < sizeof reply ? wlen : (int)sizeof reply);
-            stalled = reply_len < 0;
+            data_done = 0;
             ring_advance(r);
-            if (stalled) {
+            if (reply_len < 0) {
                 transfer_event(x, at, CC_STALL, 0, slot, 1);
                 set_ep_state(x, slot, 1, 2); /* halted */
                 x->slots[slot].ep_running[1] = 0;
@@ -505,12 +522,15 @@ static void run_ep0(HvXhci *x, int slot) {
                     }
                 }
             }
+            data_done += n;
             ring_advance(r);
             int isp = (trb[3] >> 2) & 1;
             if (ioc || (isp && n < want)) transfer_event(x, at, n < want ? CC_SHORT_PACKET : CC_SUCCESS, want - n, slot, 1);
-        } else if (type == TRB_STATUS) {
+        } else if (type == TRB_EVENT_DATA && x->generic_mouse) {
             ring_advance(r);
-            if (ioc) transfer_event(x, at, CC_SUCCESS, 0, slot, 1);
+            uint64_t cookie = (uint64_t)trb[1] << 32 | trb[0];
+            if (ioc) transfer_event_to(x, trb[2], cookie, CC_SUCCESS, data_done, slot, 1, 1);
+            data_done = 0;
         } else {
             ring_advance(r);
             if (ioc) transfer_event(x, at, CC_SUCCESS, 0, slot, 1);
@@ -552,6 +572,53 @@ static void run_cdrom(HvXhci*x,int slot,int dci){
     }
 }
 
+/* A Windows interrupt transfer may chain multiple buffers and request its
+ * completion via an Event Data TRB. Consume one report per complete TD. */
+enum HidTdResult { HID_TD_WAIT, HID_TD_EMPTY, HID_TD_DELIVERED };
+
+static enum HidTdResult run_hid_td(HvXhci *x, int slot, int dci,
+                                  const uint8_t *report, uint32_t length) {
+    HvXhciRing *ring = &x->slots[slot].ep[dci];
+    HvXhciRing end = *ring;
+    uint32_t trb[4];
+    uint64_t at;
+    int has_data = 0;
+    for (unsigned count = 0; count < 64; count++) {
+        if (!ring_peek(x, &end, trb, &at)) return HID_TD_WAIT;
+        has_data |= ((trb[3] >> 10) & 0x3f) == TRB_NORMAL;
+        ring_advance(&end);
+        if (!(trb[3] & (1u << 4))) break; /* Chain */
+        if (count == 63) return HID_TD_WAIT;
+    }
+
+    uint32_t done = 0;
+    int short_packet = 0, reported = 0;
+    while (ring->dequeue != end.dequeue || ring->ccs != end.ccs) {
+        if (!ring_peek(x, ring, trb, &at)) break;
+        ring_advance(ring);
+        int type = (trb[3] >> 10) & 0x3f;
+        uint64_t param = (uint64_t)trb[1] << 32 | trb[0];
+        uint32_t residual = 0;
+        if (type == TRB_NORMAL) {
+            uint32_t want = trb[2] & 0x1ffff;
+            uint32_t n = want < length - done ? want : length - done;
+            if (n) wr(x, param, report + done, n);
+            done += n;
+            residual = want - n;
+            short_packet |= residual != 0;
+        }
+        if (!reported && ((trb[3] & (1u << 5)) ||
+                          (residual && (trb[3] & (1u << 2))))) {
+            int ed = type == TRB_EVENT_DATA;
+            transfer_event_to(x, trb[2], ed ? param : at,
+                              short_packet ? CC_SHORT_PACKET : CC_SUCCESS,
+                              ed ? done : residual, slot, dci, ed);
+            reported = 1;
+        }
+    }
+    return has_data ? HID_TD_DELIVERED : HID_TD_EMPTY;
+}
+
 /* Give the device's waiting reports to the interrupt IN endpoint's posted transfers. */
 static void run_ep_in(HvXhci *x, int slot) {
     struct HvXhciSlot *s = &x->slots[slot];
@@ -562,7 +629,22 @@ static void run_ep_in(HvXhci *x, int slot) {
     uint32_t trb[4];
     uint64_t at;
     pthread_mutex_lock(&x->mu);
-    if (s->dev == 0) {
+    if (x->generic_mouse) {
+        uint32_t *head = s->dev == 0 ? &x->rhead : &x->tp_rhead;
+        uint32_t tail = s->dev == 0 ? x->rtail : x->tp_rtail;
+        while (*head != tail) {
+            unsigned mouse_at = *head % HV_TP_REPORTS;
+            const uint8_t *report = s->dev == 0 ? x->reports[*head % HV_XHCI_REPORTS] : x->tp_reports[mouse_at];
+            uint32_t length = s->dev == 0 ? 8 : x->tp_rlen[mouse_at];
+            enum HidTdResult result = run_hid_td(x, slot, dci, report, length);
+            if (result == HID_TD_WAIT) break;
+            if (result == HID_TD_DELIVERED) {
+                (*head)++;
+                if (s->dev == 0) x->delivered++;
+                else x->tp_delivered++;
+            }
+        }
+    } else if (s->dev == 0) {
         while (x->rhead != x->rtail && ring_peek(x, r, trb, &at)) {
             int type = (trb[3] >> 10) & 0x3f;
             ring_advance(r);
@@ -768,11 +850,15 @@ static void run_commands(HvXhci *x) {
 
 /* ---- ports ---- */
 
-/* Port 1 is the full-speed keyboard; port 2 is the high-speed trackpad, as the real
-   Magic Trackpad 2 is. */
+static uint32_t connected_port(const HvXhci *x, int p) {
+    /* The standard keyboard and Windows mouse use full-speed descriptors. */
+    unsigned speed = p == 0 || (p == 1 && x->generic_mouse) ? SPEED_FULL : SPEED_HIGH;
+    return PORT_PP | PORT_CCS | PORT_CSC | speed << PORT_SPEED_SHIFT | 7u << PORT_PLS_SHIFT;
+}
+
 static void port_connect(HvXhci *x) {
     for (int p = 0; p < (int)x->ports; p++) {
-        x->portsc[p] = PORT_PP | PORT_CCS | PORT_CSC | (uint32_t)(p ? SPEED_HIGH : SPEED_FULL) << PORT_SPEED_SHIFT | 7u << PORT_PLS_SHIFT;
+        x->portsc[p] = connected_port(x, p);
         port_event(x, p);
     }
 }
@@ -816,6 +902,7 @@ static void reset(HvXhci *x) {
     memset(x->slot_used, 0, sizeof x->slot_used);
     memset(x->slots, 0, sizeof x->slots);
     for (int s = 1; s <= HV_XHCI_SLOTS; s++) x->slots[s].dev = -1;
+    pthread_mutex_lock(&x->mu);
     memset(x->reports, 0, sizeof x->reports);
     x->rhead = x->rtail = 0;
     memset(x->state, 0, sizeof x->state);
@@ -825,6 +912,7 @@ static void reset(HvXhci *x) {
     x->mouse_protocol = 1;
     x->tp_ts = 0;
     x->tp_rhead = x->tp_rtail = 0;
+    pthread_mutex_unlock(&x->mu);
     x->tp_mt = 0;
     x->tp_delivered = 0;
     x->tp_reqs = 0;
@@ -832,7 +920,7 @@ static void reset(HvXhci *x) {
     x->tp_multi_logs = 0;
     x->tp_f1_len = 0;
     for (int p = 0; p < (int)x->ports; p++)
-        x->portsc[p] = PORT_PP | PORT_CCS | PORT_CSC | (uint32_t)(p ? SPEED_HIGH : SPEED_FULL) << PORT_SPEED_SHIFT | 7u << PORT_PLS_SHIFT;
+        x->portsc[p] = connected_port(x, p);
     update_irq(x);
 }
 
@@ -1234,4 +1322,9 @@ void hv_xhci_mouse_wheel(HvXhci *x,int dx,int dy,int wheel,unsigned buttons){
     pthread_mutex_unlock(&x->mu);hv_machine_wake(x->m);
 }
 
-void hv_xhci_attach_cdrom(HvXhci*x,HvDisk*d){if(!x||!d)return;x->cdrom.disk=d;hv_cdrom_reset(&x->cdrom);x->ports=3;x->portsc[2]=PORT_PP|PORT_CCS|PORT_CSC|((uint32_t)SPEED_HIGH<<PORT_SPEED_SHIFT)|(7u<<PORT_PLS_SHIFT);}
+void hv_xhci_attach_mouse(HvXhci *x) {
+    x->generic_mouse = 1;
+    x->portsc[1] = connected_port(x, 1);
+}
+
+void hv_xhci_attach_cdrom(HvXhci*x,HvDisk*d){if(!x||!d)return;x->cdrom.disk=d;hv_cdrom_reset(&x->cdrom);x->ports=3;x->portsc[2]=connected_port(x,2);}
