@@ -36,7 +36,48 @@ struct WindowsLabView: View {
     @State private var startCancelled = false
     @State private var fullScreen = false
     @State private var inputFocusRequest = 0
+    @State private var serialEditing = false
+    @State private var keyboardStatus = "Waiting for keyboard input"
+    @AppStorage("henge.windows.uefiKeyboard") private var consoleKeyboard = true
 
+    private var buildIdentifier: String {
+        Bundle.main.object(forInfoDictionaryKey: "HengeBuildCommit") as? String ?? "development"
+    }
+    private var inputControls: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                Button {
+                    serialEditing = false
+                    inputFocusRequest += 1
+                } label: {
+                    Label("Capture input", systemImage: "keyboard")
+                        .frame(maxWidth: .infinity)
+                }
+                Menu {
+                    Picker("Keyboard destination", selection: $consoleKeyboard) {
+                        Text("UEFI console").tag(true)
+                        Text("Windows USB").tag(false)
+                    }
+                } label: {
+                    Label(consoleKeyboard ? "UEFI console" : "Windows USB", systemImage: "arrow.turn.down.right")
+                }
+                Button { fullScreen.toggle() } label: {
+                    Label(fullScreen ? "Exit full screen" : "Full screen",
+                          systemImage: fullScreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                        .frame(maxWidth: .infinity)
+                }
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(!busy)
+            Text(keyboardStatus).font(.caption.monospaced())
+            if consoleKeyboard {
+                Text("UEFI console uses your hardware keyboard. Select Windows USB when the Windows installer appears.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .padding(12)
+        .background(.regularMaterial)
+    }
     private enum ImportKind { case firmware, disk, vars }
     private var bundledFirmware: URL? { Bundle.main.url(forResource: secureBoot ? "edk2-secure-code" : "edk2-aarch64-code", withExtension: "fd") }
     private var bundledVars: URL? { Bundle.main.url(forResource: secureBoot ? "edk2-secure-vars" : "edk2-arm-vars", withExtension: "fd") }
@@ -68,6 +109,9 @@ struct WindowsLabView: View {
                         Label("HENGE / ARM64", systemImage: "cpu")
                             .font(.caption.weight(.semibold)).foregroundStyle(.cyan)
                         Text("Windows Lab").font(.largeTitle.bold())
+                        Text("Build \(buildIdentifier)")
+                            .font(.caption.monospaced()).foregroundStyle(.secondary)
+                            .textSelection(.enabled)
                         Text("Native ARM64 JIT • Experimental UEFI, ACPI, USB and Metal framebuffer. Windows boot is not yet verified.")
                             .foregroundStyle(.secondary)
                         Label(status, systemImage: busy ? "circle.dotted" : "circle.fill")
@@ -182,18 +226,12 @@ struct WindowsLabView: View {
                     if !busy && jitReady { Button("Run hardware diagnostic") { start(diagnostic: true) } }
                     if busy {
                         VStack(alignment: .leading, spacing: 8) {
-                            HStack {
-                                Label(directx11 ? "DirectX 11 / firmware display" : "Metal firmware display", systemImage: "display").font(.headline)
-                                Spacer()
-                                Button { inputFocusRequest += 1 } label: {
-                                    Label("Capture input", systemImage: "keyboard")
-                                }
-                                Button { fullScreen = true } label: {
-                                    Label("Full screen", systemImage: "arrow.up.left.and.arrow.down.right")
-                                }
-                            }
+                            Label(directx11 ? "DirectX 11 / firmware display" : "Metal firmware display", systemImage: "display")
+                                .font(.headline)
                             if !fullScreen {
-                                WindowsMetalDisplay(preferredFramesPerSecond: displayHz, focusRequest: inputFocusRequest)
+                                WindowsMetalDisplay(preferredFramesPerSecond: displayHz, focusRequest: inputFocusRequest,
+                                                    inputEnabled: !serialEditing, consoleKeyboard: consoleKeyboard,
+                                                    onKeyEvent: { keyboardStatus = $0 })
                                     .aspectRatio(16.0 / 9.0, contentMode: .fit)
                                     .clipShape(RoundedRectangle(cornerRadius: 12))
                             }
@@ -219,7 +257,8 @@ struct WindowsLabView: View {
                         .background(Color.black, in: RoundedRectangle(cornerRadius: 12))
                         if state == 1 {
                             HStack {
-                                TextField("Serial input", text: $input).textFieldStyle(.roundedBorder)
+                                TextField("Serial input", text: $input, onEditingChanged: { serialEditing = $0 })
+                                    .textFieldStyle(.roundedBorder)
                                     .autocorrectionDisabled().textInputAutocapitalization(.never)
                                     .onSubmit { sendInput() }
                                 Button("Send") { sendInput() }
@@ -236,6 +275,7 @@ struct WindowsLabView: View {
             .navigationTitle("Henge Windows")
             .navigationBarTitleDisplayMode(.inline)
         }
+        .safeAreaInset(edge: .bottom) { inputControls }
         .fileImporter(isPresented: $picking, allowedContentTypes: [.data]) { result in
             do {
                 let url = try result.get()
@@ -277,22 +317,13 @@ struct WindowsLabView: View {
         }
         .sheet(isPresented: $jit.showSetup) { JITSetupFlow() }
         .fullScreenCover(isPresented: $fullScreen) {
-            ZStack(alignment: .topTrailing) {
+            ZStack {
                 Color.black.ignoresSafeArea()
-                WindowsMetalDisplay(preferredFramesPerSecond: displayHz, capturePointer: true, focusRequest: inputFocusRequest)
+                WindowsMetalDisplay(preferredFramesPerSecond: displayHz, capturePointer: true, focusRequest: inputFocusRequest,
+                                    consoleKeyboard: consoleKeyboard, onKeyEvent: { keyboardStatus = $0 })
                     .ignoresSafeArea()
-                HStack {
-                    Button { inputFocusRequest += 1 } label: {
-                        Label("Capture input", systemImage: "keyboard")
-                            .padding(12).background(.regularMaterial, in: Capsule())
-                    }
-                    Button { fullScreen = false } label: {
-                        Label("Exit full screen", systemImage: "arrow.down.right.and.arrow.up.left")
-                            .padding(12).background(.regularMaterial, in: Capsule())
-                    }
-                }
-                .padding()
             }
+            .safeAreaInset(edge: .bottom) { inputControls }
             .statusBarHidden()
             .persistentSystemOverlays(.hidden)
             .interactiveDismissDisabled()

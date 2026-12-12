@@ -10,6 +10,9 @@ struct WindowsMetalDisplay: UIViewRepresentable {
     var preferredFramesPerSecond = 30
     var capturePointer = false
     var focusRequest = 0
+    var inputEnabled = true
+    var consoleKeyboard = false
+    var onKeyEvent: ((String) -> Void)?
     private var refreshRate: Int {
         let requested = [15, 30, 60].contains(preferredFramesPerSecond) ? preferredFramesPerSecond : 30
         return ProcessInfo.processInfo.isLowPowerModeEnabled ? min(requested, 30) : requested
@@ -28,6 +31,9 @@ struct WindowsMetalDisplay: UIViewRepresentable {
         context.coordinator.configure(view)
         view.installInput()
         view.capturePointer = capturePointer
+        view.inputEnabled = inputEnabled
+        view.consoleKeyboard = consoleKeyboard
+        view.onKeyEvent = onKeyEvent
         view.focusRequest = focusRequest
         return view
     }
@@ -35,6 +41,9 @@ struct WindowsMetalDisplay: UIViewRepresentable {
         context.coordinator.requestedFramesPerSecond = preferredFramesPerSecond
         view.preferredFramesPerSecond = refreshRate
         view.capturePointer = capturePointer
+        view.inputEnabled = inputEnabled
+        view.consoleKeyboard = consoleKeyboard
+        view.onKeyEvent = onKeyEvent
         view.focusRequest = focusRequest
     }
     static func dismantleUIView(_ view: InputView, coordinator: Renderer) {
@@ -55,6 +64,20 @@ struct WindowsMetalDisplay: UIViewRepresentable {
         private var pointerInside = false
         private var guestFocused = false
         private var suppressEscapeUntilRelease = false
+        private var receivedKeys = 0
+        var onKeyEvent: ((String) -> Void)?
+        var inputEnabled = true {
+            didSet {
+                guard inputEnabled != oldValue else { return }
+                if inputEnabled { restoreGuestFocus() }
+                else { releaseKeys(); PointerLock.set(false) }
+            }
+        }
+        var consoleKeyboard = false {
+            willSet {
+                if newValue != consoleKeyboard { releaseKeys() }
+            }
+        }
         var capturePointer = false {
             didSet {
                 if capturePointer != oldValue && Self.activeInput === self { updatePointerLock() }
@@ -205,13 +228,14 @@ struct WindowsMetalDisplay: UIViewRepresentable {
             let wasFirstResponder = isFirstResponder
             let resigned = super.resignFirstResponder()
             if resigned && wasFirstResponder && Self.activeInput === self {
-                if acceptsInput { blurGuest() }
-                else { releaseKeys() }
+                releaseKeys()
+                PointerLock.set(false)
             }
             return resigned
         }
         private var acceptsInput: Bool {
-            Self.activeInput === self && guestFocused && window?.isKeyWindow == true
+            Self.activeInput === self && guestFocused && inputEnabled && window != nil
+                && window?.windowScene?.activationState == .foregroundActive
                 && UIApplication.shared.applicationState == .active
         }
         private func focusGuest() {
@@ -234,6 +258,11 @@ struct WindowsMetalDisplay: UIViewRepresentable {
             PointerLock.set(capturePointer && acceptsInput && !mice.isEmpty)
         }
         private func key(_ usage: UInt8, pressed: Bool) {
+            if pressed {
+                receivedKeys += 1
+                let route = acceptsInput ? (consoleKeyboard ? "UEFI console" : "USB keyboard") : "Capture input required"
+                onKeyEvent?("Key events \(receivedKeys) · \(route)")
+            }
             // UIKit and GameController may both report Escape. Keep it out of
             // the guest until it is released, even if capture is reacquired.
             if usage == 0x29 && suppressEscapeUntilRelease {
@@ -250,8 +279,38 @@ struct WindowsMetalDisplay: UIViewRepresentable {
                 return
             }
             if pressed {
-                if heldKeys.insert(usage).inserted { henge_windows_key(usage, 1) }
-            } else if heldKeys.remove(usage) != nil { henge_windows_key(usage, 0) }
+                guard heldKeys.insert(usage).inserted else { return }
+                if consoleKeyboard { sendConsoleKey(usage) }
+                else { henge_windows_key(usage, 1) }
+            } else if heldKeys.remove(usage) != nil && !consoleKeyboard {
+                henge_windows_key(usage, 0)
+            }
+        }
+        private func sendConsoleKey(_ usage: UInt8) {
+            let shifted = heldKeys.contains(0xe1) || heldKeys.contains(0xe5)
+            let control = heldKeys.contains(0xe0) || heldKeys.contains(0xe4)
+            let navigation: [UInt8: String] = [
+                0x28: "\r", 0x29: "\u{1b}", 0x2a: "\u{8}", 0x2b: "\t", 0x2c: " ",
+                0x4a: "\u{1b}[H", 0x4b: "\u{1b}[5~", 0x4c: "\u{1b}[3~",
+                0x4d: "\u{1b}[F", 0x4e: "\u{1b}[6~", 0x4f: "\u{1b}[C",
+                0x50: "\u{1b}[D", 0x51: "\u{1b}[B", 0x52: "\u{1b}[A", 0x58: "\r"
+            ]
+            let text: String
+            if let special = navigation[usage] { text = special }
+            else if (4...29).contains(usage) {
+                let value = control ? usage - 3 : usage + (shifted ? 61 : 93)
+                text = String(UnicodeScalar(value))
+            } else if (30...39).contains(usage) {
+                let digits = Array(shifted ? "!@#$%^&*()" : "1234567890")
+                text = String(digits[Int(usage - 30)])
+            } else if (45...56).contains(usage) {
+                let symbols = Array(shifted ? #"_+{}|~:"~<>?"# : #"-=[]\#;'`,./"#)
+                text = String(symbols[Int(usage - 45)])
+            } else { return }
+            let bytes = Array(text.utf8)
+            bytes.withUnsafeBytes { buffer in
+                _ = henge_windows_serial_input(buffer.baseAddress?.assumingMemoryBound(to: CChar.self), buffer.count)
+            }
         }
         private func startInput() {
             guard Self.activeInput !== self else { return }
@@ -350,7 +409,9 @@ struct WindowsMetalDisplay: UIViewRepresentable {
             mouse.mouseInput?.scroll.xAxis.valueChangedHandler = nil
         }
         func releaseKeys() {
-            for usage in heldKeys { henge_windows_key(usage, 0) }
+            if !consoleKeyboard {
+                for usage in heldKeys { henge_windows_key(usage, 0) }
+            }
             heldKeys.removeAll()
             buttons = 0
             hoverPoint = nil
