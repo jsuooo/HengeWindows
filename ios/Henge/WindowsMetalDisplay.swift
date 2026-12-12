@@ -304,7 +304,7 @@ struct WindowsMetalDisplay: UIViewRepresentable {
                 let digits = Array(shifted ? "!@#$%^&*()" : "1234567890")
                 text = String(digits[Int(usage - 30)])
             } else if (45...56).contains(usage) {
-                let symbols = Array(shifted ? #"_+{}|~:"~<>?"# : #"-=[]\#;'`,./"#)
+                let symbols = Array(shifted ? #"_+{}|~:"~<>?"# : "-=[]\\#;'`,./")
                 text = String(symbols[Int(usage - 45)])
             } else { return }
             let bytes = Array(text.utf8)
